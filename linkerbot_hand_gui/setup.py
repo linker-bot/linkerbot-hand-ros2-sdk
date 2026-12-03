@@ -16,7 +16,10 @@ setup(
     scripts=["scripts/hand_web"],
     data_files=[
         ("share/ament_index/resource_index/packages", [f"resource/{NAME}"]),
-        (f"share/{NAME}", ["package.xml", "README.md", "LICENSE", "LICENSE-tactile-plot"]),
+        (
+            f"share/{NAME}",
+            ["package.xml", "README.md", "LICENSE", "LICENSE-tactile-plot"],
+        ),
         (f"share/{NAME}/launch", ["launch/hand_gui.launch.py"]),
     ],
     install_requires=["setuptools", "aiohttp>=3.8", "PyYAML"],

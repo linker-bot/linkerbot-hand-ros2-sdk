@@ -280,9 +280,16 @@ class RosBridge(Node):
             on_status_batch=statuses,
         )
         binding = Binding(signature, client)
+
         def configure_can(action, mode, brs, save, serial):
-            response = self._call_parameters(binding, binding.can_settings,
-                ConfigureCAN.Request(action=action, mode=mode, brs=brs, save=save, serial_number=serial), timeout=12.0)
+            response = self._call_parameters(
+                binding,
+                binding.can_settings,
+                ConfigureCAN.Request(
+                    action=action, mode=mode, brs=brs, save=save, serial_number=serial
+                ),
+                timeout=12.0,
+            )
             if not response.success:
                 raise RuntimeError(response.message)
             return to_wire(response)
@@ -301,7 +308,9 @@ class RosBridge(Node):
             raise
         self.bindings[root] = binding
         try:
-            binding.can_settings = self.create_client(ConfigureCAN, f'{root}/can_configuration')
+            binding.can_settings = self.create_client(
+                ConfigureCAN, f"{root}/can_configuration"
+            )
             for kind, topic, stream, qos in _STREAMS:
                 binding.subscriptions.append(
                     self.create_subscription(

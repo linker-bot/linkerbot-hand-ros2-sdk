@@ -99,7 +99,9 @@ class LinkerbotHandNode(LifecycleNode):
         declare_driver_parameters(self, defaults=identity_defaults)
         channel = discovery_candidate.channel if discovery_candidate else None
         self._can_channel = channel
-        self.create_service(ConfigureCAN, "~/can_configuration", self._can_configuration)
+        self.create_service(
+            ConfigureCAN, "~/can_configuration", self._can_configuration
+        )
         for name, value in (
             ("discovered_backend", channel.provider if channel else ""),
             ("discovered_channel", channel.name if channel else ""),
@@ -178,7 +180,14 @@ class LinkerbotHandNode(LifecycleNode):
         try:
             if not self._active or self._configuration is None:
                 raise RuntimeError("驱动尚未激活")
-            configure_can(self._require_device(), self._configuration, self._can_channel, request, response, self._adopt_can_device)
+            configure_can(
+                self._require_device(),
+                self._configuration,
+                self._can_channel,
+                request,
+                response,
+                self._adopt_can_device,
+            )
             response.success = True
         except Exception as error:
             response.message = str(error)
@@ -186,7 +195,9 @@ class LinkerbotHandNode(LifecycleNode):
 
     def _adopt_can_device(self, device, config):
         caps = device.get_capabilities()
-        configuration = replace(self._configuration, device_config=config, declared_capabilities=caps)
+        configuration = replace(
+            self._configuration, device_config=config, declared_capabilities=caps
+        )
         validate_polling_plan(caps, configuration.polling_plan)
         self._interfaces.deactivate()
         device.start_polling(configuration.polling_plan)

@@ -519,17 +519,35 @@ class StateStore:
             if not device.control_lock.acquire(blocking=False):
                 raise RequestError("设备执行通道忙，请等待上次操作完成")
         try:
-            if request.get('action') == 'can_configuration':
-                operation = request.get('operation')
-                mode, brs, save = request.get('mode', ''), request.get('brs', False), request.get('save', False)
-                serial = request.get('serial_number', '')
-                if (operation not in ('read', 'mode', 'brs', 'save') or type(brs) is not bool
-                        or type(save) is not bool or not isinstance(serial, str) or mode not in ('', 'can', 'can_fd')):
-                    raise RequestError('无效的通信配置')
+            if request.get("action") == "can_configuration":
+                operation = request.get("operation")
+                mode, brs, save = (
+                    request.get("mode", ""),
+                    request.get("brs", False),
+                    request.get("save", False),
+                )
+                serial = request.get("serial_number", "")
+                if (
+                    operation not in ("read", "mode", "brs", "save")
+                    or type(brs) is not bool
+                    or type(save) is not bool
+                    or not isinstance(serial, str)
+                    or mode not in ("", "can", "can_fd")
+                ):
+                    raise RequestError("无效的通信配置")
                 with self.lock:
-                    if not device.present or (operation != 'read' and device.owner not in (None, session) and self.clock() < device.lease_until):
-                        raise RequestError('设备离线或被其他会话占用')
-                return {'action': 'can_configuration', 'can': device.client.configure_can(operation, mode, brs, save, serial)}
+                    if not device.present or (
+                        operation != "read"
+                        and device.owner not in (None, session)
+                        and self.clock() < device.lease_until
+                    ):
+                        raise RequestError("设备离线或被其他会话占用")
+                return {
+                    "action": "can_configuration",
+                    "can": device.client.configure_can(
+                        operation, mode, brs, save, serial
+                    ),
+                }
             if request.get("action") in ("enable", "disable"):
                 return self._device_operation(device, session, request)
             if request.get("action") == "polling":

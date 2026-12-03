@@ -217,23 +217,39 @@ class DriverInterfaces:
                 device = self._device()
                 capabilities = device.get_capabilities()
                 channel = capabilities.telemetry_channel(TelemetrySemantic.FORCE)
-                if (not capabilities.identity.sensor_variant and channel and channel.device_queried
-                        and channel.payload_projection is SampleProjection.TACTILE_DESCRIPTOR):
+                if (
+                    not capabilities.identity.sensor_variant
+                    and channel
+                    and channel.device_queried
+                    and channel.payload_projection
+                    is SampleProjection.TACTILE_DESCRIPTOR
+                ):
                     snapshot = device.get_snapshot()
                     generation = snapshot.connection_generation
                     force = snapshot.force
                     if self._sensor_probe_generation != generation:
                         self._sensor_probe_generation = generation
                         self._sensor_variant = None
-                    if force and force.meta.valid and force.meta.connection_generation == generation:
-                        types = dict.fromkeys(sensor.metadata.sensor_type for sensor in force.sensors)
+                    if (
+                        force
+                        and force.meta.valid
+                        and force.meta.connection_generation == generation
+                    ):
+                        types = dict.fromkeys(
+                            sensor.metadata.sensor_type for sensor in force.sensors
+                        )
                         if types:
                             if len(types) > 1:
-                                types.pop('NO_SENSOR', None)
-                            self._sensor_variant = ', '.join(types)
+                                types.pop("NO_SENSOR", None)
+                            self._sensor_variant = ", ".join(types)
                     if self._sensor_variant:
-                        capabilities = replace(capabilities, identity=replace(
-                            capabilities.identity, sensor_variant=self._sensor_variant))
+                        capabilities = replace(
+                            capabilities,
+                            identity=replace(
+                                capabilities.identity,
+                                sensor_variant=self._sensor_variant,
+                            ),
+                        )
                 self._require_snapshot().publish_capabilities_if_changed(capabilities)
             except Exception as error:
                 self._node.get_logger().error(
