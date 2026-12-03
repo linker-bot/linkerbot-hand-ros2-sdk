@@ -26,6 +26,7 @@ def _parameters(**overrides):
         "hop_transport": "",
         "hop_request_id": -1,
         "hop_brs": False,
+        "o30_tactile_batch_reads": True,
         "model": "l6",
         "side": "left",
         "transport_json": '{"backend":"socketcan","channel":"can0"}',
@@ -50,7 +51,20 @@ def _parameters(**overrides):
         "force_hz": 0.0,
         **{
             f"force_{name}_hz": 0.0
-            for name in ("fn", "fns", "ft", "fts", "fd", "fds", "px")
+            for name in (
+                "fn",
+                "fns",
+                "ft",
+                "fts",
+                "fd",
+                "fds",
+                "px",
+                "xyz",
+                "xs",
+                "ys",
+                "zs",
+                "t",
+            )
         },
         "temperature_hz": 0.0,
         "current_hz": 0.0,
@@ -60,6 +74,21 @@ def _parameters(**overrides):
     }
     values.update(overrides)
     return values
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_o30_tactile_batch_option_reaches_sdk_configuration(enabled):
+    config = read_driver_configuration(
+        _parameters(model="O30", o30_tactile_batch_reads=enabled).__getitem__
+    )
+    assert config.device_config.o30_tactile_batch_reads is enabled
+
+
+def test_o30_tactile_batch_option_rejects_non_boolean():
+    with pytest.raises(ValidationError, match="o30_tactile_batch_reads"):
+        read_driver_configuration(
+            _parameters(model="O30", o30_tactile_batch_reads=1).__getitem__
+        )
 
 
 def test_configuration_uses_declared_sdk_capabilities_as_source_of_truth():

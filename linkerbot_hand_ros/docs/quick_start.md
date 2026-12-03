@@ -76,9 +76,7 @@ its Python distribution is named `linkerbot-hand`.
 ## 3. Build and verify
 
 Build in a terminal with ROS and the venv loaded. rosdep installs system dependencies
-from all three package manifests, including RViz, Joint State Publisher GUI and
-Robot State Publisher. URDF and mesh assets are separate; prepare them using the GUI
-resource instructions below.
+from all three package manifests. Optional 3D models can be installed from the Web console.
 
 ```bash
 cd "$HOME/linkerbot_${ROS_DISTRO}_ws"
@@ -96,7 +94,7 @@ ros2 interface show linkerbot_hand_msgs/msg/HandJointCommand
 ```
 
 Confirm rosdep succeeds and all three package prefixes point to this workspace.
-The GUI executable list should include `linkerbot_hand_gui o6_gui_bridge`, and the
+The GUI executable list should include `linkerbot_hand_gui hand_web`, and the
 message definition should display successfully. These checks perform no device I/O
 and open no graphical windows. Resolve every rosdep error; a `pkg_resources` deprecation warning alone is not a failure.
 CMake explicitly uses the active Python interpreter to match the ROS ABI.
@@ -128,7 +126,7 @@ or `jazzy` / Python 3.12. Load only one distribution per terminal. Open a fresh
 terminal when switching, and keep separate venvs, workspaces and build outputs.
 After loading either environment, use the same driver and state commands below.
 
-For O6 visualization, follow [O6 GUI](gui.md) to prepare model assets. Command-line use needs no model assets.
+For O6 visualization, follow [Web console](gui.md) to prepare model assets. Command-line use needs no model assets.
 
 ## 5. Connect one hand
 
@@ -165,6 +163,6 @@ ros2 lifecycle set /linkerbot_hand cleanup
 
 Exit launch with Ctrl+C. Deactivation alone retains the connection; cleanup closes it.
 Continue with [model features](models.md), [command examples](examples.md), or the
-[O6 GUI](gui.md).
+[Web console](gui.md).
 
 [Back to overview](getting_started.md) · [简体中文](zh/quick_start.md)

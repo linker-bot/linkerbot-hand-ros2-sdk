@@ -51,9 +51,8 @@ ros2 pkg executables linkerbot_hand_gui
 ros2 interface show linkerbot_hand_msgs/msg/HandJointCommand
 ```
 
-确认依赖检查成功，三个包均来自当前工作空间，GUI 可执行文件列表包含 `o6_gui_bridge`。
-GUI 用户还需确认外部 `linker-sim-assets` 资源完整；缺失或下载不完整时按
-[资源准备](gui.md)补齐 Git LFS 文件。
+确认依赖检查成功，三个包均来自当前工作空间，GUI 可执行文件列表包含 `hand_web`。
+三维模型可在[Web 上位机](gui.md)按需安装。
 ROS 重建不会下载或更新该资源仓库。
 
 在新终端[重新加载环境](quick_start.md#4-每个终端加载环境)，再次发现设备，确认能力及当前反馈后再发目标。

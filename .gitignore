@@ -13,3 +13,17 @@ log/
 /tests/docker/results/
 .coverage
 .coverage.*
+node_modules/
+.venv-gui/
+
+# Local runtime and vendor binaries
+.venv/
+/native/linux-x86_64/*.so*
+
+# Local tactile recordings
+/recordings/
+/local_tests/
+/hands.yaml
+/hands-????????-??????.yaml
+/linkerbot_hand_ros/docs/hwk_frequency_20261123.json
+/linkerbot_hand_ros/docs/hwk_brs1_20261123.json

@@ -79,9 +79,11 @@ force_px_hz: 5.0
 `force_ft_hz/force_fts_hz/force_fd_hz/force_fds_hz` 同理；型号不支持的显式正频率
 会被拒绝。字段为 0 仅表示不主动请求该字段，共享查询仍可能带回它。
 
-`force_hz` 是可用 fn + fns 的频率简写。例如 `force_hz=20`：
-L6 查询 fn，L20Lite 独立查询 fn 和 fns，O30 一次完整原生查询返回实际 descriptor
-中的字段。不能同时设置正的 `force_hz` 与正的 `force_fn_hz/force_fns_hz`；
+`force_hz` 自动采集描述符触觉设备实际支持的全部已适配字段。例如 `force_hz=20`：
+O30 塔山、JZG、HWK、元触都通过一次完整原生查询返回实际 descriptor 中的字段；
+元触无需单独指定 `force_xyz_hz`。L20Lite 等旧协议保留原有默认行为，独立查询 fn 和 fns。
+字段频率为 0 不会排除 `force_hz` 自动包含的字段。
+不能同时设置正的 `force_hz` 与正的 `force_fn_hz/force_fns_hz`；
 切换方式时用原子参数更新同时清零旧值。
 
 具有 FnS 的 O30 布局中，`force_fn_hz=20, force_fns_hz=10` 只产生最高 20 Hz 的同一

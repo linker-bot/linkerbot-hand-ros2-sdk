@@ -22,7 +22,7 @@ fi
 
 mkdir -p /workspace/src/linkerbot-hand-ros /dependencies-src/transport /dependencies-src/hand /results
 # Work on container-local copies; mounted source trees remain read-only.
-tar -C /sources/ros --exclude='__pycache__' --exclude='*.egg-info' -cf - \
+tar -C /sources/ros --exclude='__pycache__' --exclude='node_modules' --exclude='*.egg-info' -cf - \
   linkerbot_hand_msgs linkerbot_hand_ros linkerbot_hand_gui tests pyproject.toml \
   README.md README_zh.md DEVELOPMENT.md | tar -C /workspace/src/linkerbot-hand-ros -xf -
 for dependency in transport hand; do
@@ -44,6 +44,8 @@ ros2 pkg prefix linkerbot_hand_msgs
 ros2 pkg prefix linkerbot_hand_ros
 ros2 pkg prefix linkerbot_hand_gui
 ros2 pkg executables linkerbot_hand_gui
+python "$(command -v ros2)" launch linkerbot_hand_ros hand.launch.py --show-args
+python "$(command -v ros2)" launch linkerbot_hand_gui hand_gui.launch.py --show-args
 ros2 interface show linkerbot_hand_msgs/msg/HandJointCommand
 for package in linkerbot_hand_msgs linkerbot_hand_ros linkerbot_hand_gui; do
   test -f "$(ros2 pkg prefix "$package")/share/${package}/LICENSE"
@@ -51,7 +53,10 @@ done
 
 cd src/linkerbot-hand-ros
 python -m pytest -q -ra -p pytest_timeout -p pytest_cov.plugin \
-  linkerbot_hand_ros/tests linkerbot_hand_gui/test linkerbot_hand_msgs/test \
+  linkerbot_hand_ros/tests linkerbot_hand_msgs/test \
   --timeout=60 --junitxml=/results/pytest.xml \
   --cov=linkerbot_hand_ros --cov=linkerbot_hand_gui \
   --cov-report=term-missing:skip-covered --cov-report=xml:/results/coverage.xml "$@"
+python -m pytest -p asyncio --asyncio-mode=auto -q -ra -p pytest_timeout -p pytest_cov.plugin \
+  linkerbot_hand_gui/test --timeout=60 --junitxml=/results/gui-pytest.xml \
+  --cov-append --cov=linkerbot_hand_gui --cov-report=xml:/results/coverage.xml "$@"

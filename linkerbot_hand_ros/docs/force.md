@@ -71,9 +71,12 @@ force_px_hz: 5.0
 Explicit positive rates for unsupported fields fail validation. Zero disables that field's request,
 but a shared query can still return it.
 
-`force_hz` requests available fn + fns. Do not combine positive `force_hz` with positive fn/fns-specific
-rates; switch using an atomic parameter update. L20Lite performs two independent queries;
-O30 performs one descriptor transaction at the maximum requested field rate.
+`force_hz` automatically requests all supported descriptor-based tactile fields,
+including YuanChu xyz/xs/ys/zs/t. Zero per-field rates do not exclude automatic fields.
+Do not combine positive `force_hz` with positive fn/fns-specific rates; switch using
+an atomic parameter update. Legacy streams retain their defaults: L20Lite performs
+two independent fn/fns queries. O30 performs one descriptor transaction at the
+maximum requested field rate.
 For TASHAN_GATHER, fn=10, ft=20, fd=15, px=5 Hz requests one 20 Hz transaction, not 50 Hz.
 
 `publish_rate_hz` controls idle age/stale checks; zero pauses ROS publication. While enabled,

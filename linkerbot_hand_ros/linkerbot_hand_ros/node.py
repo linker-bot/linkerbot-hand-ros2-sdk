@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Protocol
 
 import rclpy
 from linkerbot_hand import HandDevice, HandSide, ValidationError
 from linkerbot_hand.discovery import DiscoveryCandidate, DiscoveryStatus
-from rcl_interfaces.msg import SetParametersResult
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.exceptions import InvalidHandle
 from rclpy.executors import (
     Executor,
@@ -21,6 +22,9 @@ from rclpy.executors import (
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 from rclpy.parameter import Parameter
 
+from linkerbot_hand_msgs.srv import ConfigureCAN
+
+from .can_settings import configure_can
 from .discovery_diagnostics import candidate_context, exception_details
 from .driver_config import (
     DriverConfiguration,
@@ -93,6 +97,18 @@ class LinkerbotHandNode(LifecycleNode):
                 "transport_json": "",
             }
         declare_driver_parameters(self, defaults=identity_defaults)
+        channel = discovery_candidate.channel if discovery_candidate else None
+        self._can_channel = channel
+        self.create_service(
+            ConfigureCAN, "~/can_configuration", self._can_configuration
+        )
+        for name, value in (
+            ("discovered_backend", channel.provider if channel else ""),
+            ("discovered_channel", channel.name if channel else ""),
+        ):
+            self.declare_parameter(
+                name, value, ParameterDescriptor(read_only=True), ignore_override=True
+            )
         if device_factory is not None:
             self._device_factory = device_factory
         elif discovery_candidate is not None:
@@ -159,6 +175,36 @@ class LinkerbotHandNode(LifecycleNode):
                 self._device = None
                 self._configuration = None
             return TransitionCallbackReturn.FAILURE
+
+    def _can_configuration(self, request, response):
+        try:
+            if not self._active or self._configuration is None:
+                raise RuntimeError("驱动尚未激活")
+            configure_can(
+                self._require_device(),
+                self._configuration,
+                self._can_channel,
+                request,
+                response,
+                self._adopt_can_device,
+            )
+            response.success = True
+        except Exception as error:
+            response.message = str(error)
+        return response
+
+    def _adopt_can_device(self, device, config):
+        caps = device.get_capabilities()
+        configuration = replace(
+            self._configuration, device_config=config, declared_capabilities=caps
+        )
+        validate_polling_plan(caps, configuration.polling_plan)
+        self._interfaces.deactivate()
+        device.start_polling(configuration.polling_plan)
+        self._device = device
+        self._configuration = configuration
+        self._interfaces.apply_rates(configuration)
+        self._interfaces.activate(caps)
 
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Open, verify, start SDK polling, then enable ROS control surfaces."""

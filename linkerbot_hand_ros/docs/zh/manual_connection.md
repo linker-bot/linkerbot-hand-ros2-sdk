@@ -39,17 +39,21 @@ CAN FD 使用 `hop_transport:=can_fd`，O30 使用相同参数。
 这些静态参数只选择主机端控制方式，不切换设备模式，也不配置主机接口；
 启动前须配置匹配的波特率。
 
-切换设备模式时，先停止 ROS 及其他命令发送程序，再使用 Hand Python SDK 的
-`examples/hop_can_mode.py`。保存需要显式 `--save`；待生效模式须受控重启后再次检查。
-ROS 不提供模式切换或自动保存 Flash 服务。
+驱动运行时，可通过 Web 的「设备信息 → CAN 通信配置」选择模式与 BRS。
+修改先显示为「待保存」，点击「保存当前配置到 Flash」才会应用修改并请求设备写入 Flash。
+重新读取设备配置会放弃页面上的待保存修改。
 
 `discover:=true` 时不要指定手动协议和端点参数，协议、帧格式、请求 ID 与 BRS
 由 SDK 发现配方提供；探测 ID、BRS 应放在发现配置中。
 
 ## MiniCANFD
 
+HOP O6、O30 的 MiniCANFD 连接支持经典 CAN 和 CAN FD。使用 Web 的「设备信息 → CAN 通信配置」可读取设备模式和 BRS 状态、切换模式并选择保存到 Flash。切换为经典 CAN 前请先关闭 BRS。ROS 客户端可调用驱动的私有服务 `~/can_configuration`（`linkerbot_hand_msgs/srv/ConfigureCAN`），`action` 可取 `read`、`brs`、`mode` 或 `save`。写操作需传当前设备的 `serial_number`，`mode` 可取 `can` 或 `can_fd`。响应中 `active_mode` 表示当前通信帧格式，`mode` 表示设备寄存器配置，`saved` 表示本次保存已获设备确认。
+
 安装厂商驱动及与进程位数匹配的动态库：Linux 为 `libcanbus.so`，Windows 为 `HCanbus.dll`。
-ROS 和 SDK 不分发厂商库。O6（`protocol:=hop`）、O20、L30、O30 可使用手工 `vendor_canfd` 后端：
+`linkerbot-transport` 默认从系统查找厂商库。若安装在自定义位置，可将 `LINKERBOT_CANFD_LIB` 设为动态库文件的完整路径。
+
+O6（`protocol:=hop`）、O20、L30、O30 可使用手工 `vendor_canfd` 后端：
 
 ```bash
 ros2 launch linkerbot_hand_ros hand.launch.py \

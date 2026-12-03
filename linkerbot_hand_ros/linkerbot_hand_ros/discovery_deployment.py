@@ -421,13 +421,17 @@ def select_hands(
                 f"namespace={hand.binding.namespace} {candidate_context(candidate)} "
                 f"observed_endpoints={observed}"
             )
-        if channel in channels or candidate.transport.connection_key in recipes:
+        connection_key = candidate.transport.connection_key
+        if channel in channels or (
+            connection_key is not None and connection_key in recipes
+        ):
             raise ValidationError(
                 "one physical channel cannot control multiple hands; "
                 f"namespace={hand.binding.namespace} {candidate_context(candidate)}"
             )
         channels.add(channel)
-        recipes.add(candidate.transport.connection_key)
+        if connection_key is not None:
+            recipes.add(connection_key)
         emit(
             f"binding namespace={hand.binding.namespace} -> {candidate.channel.name} ({candidate.model})"
         )

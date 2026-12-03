@@ -203,7 +203,12 @@ def _create_vendor_canfd(
     capabilities: DeviceCapabilities,
     factories: TransportFactories,
 ) -> object:
-    if capabilities.transport.kind is not TransportKind.CAN_FD:
+    classic_hop = (
+        capabilities.transport.kind is TransportKind.CAN
+        and capabilities.protocol.value == "hop"
+        and capabilities.model in ("O6", "O30")
+    )
+    if capabilities.transport.kind is not TransportKind.CAN_FD and not classic_hop:
         raise ValidationError(
             "vendor_canfd is only valid for CAN FD hand profiles",
             model=capabilities.model,

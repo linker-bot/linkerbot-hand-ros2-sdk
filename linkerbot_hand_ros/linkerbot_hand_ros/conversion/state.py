@@ -263,7 +263,15 @@ def force_field_to_message(
             ros_messages.ForceSensorValue(
                 sensor_name=name,
                 present=raw is not None,
-                raw=[] if raw is None else [float(value) for value in raw],
+                element_count=0 if raw is None else len(raw),
+                component_count=3 if sample.name == "xyz" else 1,
+                raw=[]
+                if raw is None
+                else [
+                    float(component)
+                    for value in raw
+                    for component in (value if sample.name == "xyz" else (value,))
+                ],
                 valid_values=[] if valid is None else list(valid),
                 unit=unit or "",
                 encoding=encoding or "",

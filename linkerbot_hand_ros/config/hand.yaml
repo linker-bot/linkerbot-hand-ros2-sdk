@@ -25,6 +25,8 @@ linkerbot_hand:
     angles_hz: 100.0
     angle_feedback: adaptive
     speeds_hz: 0.0
+    # Descriptor-based tactile sensors: automatically read all supported fields.
+    # Use matching Python SDK; zero disables automatic tactile polling.
     force_hz: 0.0
     force_fn_hz: 0.0
     force_fns_hz: 0.0
@@ -33,6 +35,11 @@ linkerbot_hand:
     force_fd_hz: 0.0
     force_fds_hz: 0.0
     force_px_hz: 0.0
+    force_xyz_hz: 0.0
+    force_xs_hz: 0.0
+    force_ys_hz: 0.0
+    force_zs_hz: 0.0
+    force_t_hz: 0.0
     temperature_hz: 0.0
     current_hz: 0.0
     faults_hz: 0.0

@@ -6,7 +6,7 @@
 
 - [`linkerbot_hand_msgs`](./linkerbot_hand_msgs)：类型化消息和服务。
 - [`linkerbot_hand_ros`](./linkerbot_hand_ros)：Lifecycle 驱动和配套工具。
-- [`linkerbot_hand_gui`](./linkerbot_hand_gui)：O6 URDF 关节滑块预览和安全控制桥。
+- [`linkerbot_hand_gui`](./linkerbot_hand_gui)：多型号 ROS 灵巧手 Web 上位机。
 
 ## 快速启动
 
@@ -31,9 +31,10 @@ Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy；依赖和本仓�
 [ROS API](linkerbot_hand_ros/docs/zh/ros_api.md) ·
 [更新源码](linkerbot_hand_ros/docs/zh/update.md)
 
-O6 的 URDF 关节滑块 GUI 见[`linkerbot_hand_gui/README.md`](./linkerbot_hand_gui/README.md)。
-它使用 `linker-sim-assets` 中的 URDF 和 mesh，启动前请安装 Git LFS 并设置
-`LINKERBOT_HAND_ASSETS_ROOT`。
+运行 `ros2 launch linkerbot_hand_gui hand_gui.launch.py` 打开[Web 上位机](linkerbot_hand_ros/docs/zh/gui.md)。
+
+
+请使用配套的 GitHub Hand Python SDK。更新消息定义后重新构建，并在驱动端和 GUI 端加载同一套工作空间。Humble 的 Web GUI 通过 `state/tactile_sensors` 获取聚合触觉数据，Jazzy 还可订阅通过消息类型哈希校验的独立力字段话题。
 
 项目专属的验证命令见[开发检查](DEVELOPMENT.md)。
 

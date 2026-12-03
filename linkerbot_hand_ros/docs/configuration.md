@@ -61,7 +61,7 @@ Changes after configure require deactivate/cleanup first.
 | `angles_hz` | 100 | Angle feedback target; policy selects queries/feedback |
 | `angle_feedback` | `adaptive` | Query/command-feedback policy |
 | `speeds_hz` | 0 | Measured speeds |
-| `force_hz` | 0 | Available fn + fns |
+| `force_hz` | 0 | All supported descriptor-based tactile fields; legacy fn + fns |
 | `force_fn_hz`, `force_fns_hz`, `force_ft_hz`, `force_fts_hz`, `force_fd_hz`, `force_fds_hz`, `force_px_hz` | 0 | Named tactile field requests |
 | `temperature_hz`, `current_hz`, `faults_hz`, `voltage_hz` | 0 | Corresponding queried telemetry |
 | `torques_hz` | 0 | Capability-declared torque channel; L6 is output/mode, O30 measured torque |

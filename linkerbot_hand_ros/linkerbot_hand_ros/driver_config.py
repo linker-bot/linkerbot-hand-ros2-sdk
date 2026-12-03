@@ -33,6 +33,11 @@ POLL_RATE_PARAMETERS: Mapping[str, TelemetrySemantic] = {
     "force_fd_hz": TelemetrySemantic.FORCE_FD,
     "force_fds_hz": TelemetrySemantic.FORCE_FDS,
     "force_px_hz": TelemetrySemantic.FORCE_PX,
+    "force_xyz_hz": TelemetrySemantic.FORCE,
+    "force_xs_hz": TelemetrySemantic.FORCE,
+    "force_ys_hz": TelemetrySemantic.FORCE,
+    "force_zs_hz": TelemetrySemantic.FORCE,
+    "force_t_hz": TelemetrySemantic.FORCE,
     "temperature_hz": TelemetrySemantic.TEMPERATURES,
     "current_hz": TelemetrySemantic.CURRENTS,
     "faults_hz": TelemetrySemantic.FAULTS,
@@ -42,6 +47,7 @@ POLL_RATE_PARAMETERS: Mapping[str, TelemetrySemantic] = {
 DEVICE_CONFIG_PARAMETERS = frozenset(
     {
         "command_rate_hz",
+        "o30_tactile_batch_reads",
         "discrete_queue_capacity",
         "mailbox_capacity",
         "route_queue_capacity",
@@ -226,6 +232,7 @@ def read_driver_configuration(
         allow_zero=True,
     )
     device_config = DeviceConfig(
+        o30_tactile_batch_reads=read_parameter("o30_tactile_batch_reads"),
         hop_request_id=None if request_id == -1 else request_id,
         hop_brs=brs,
         hop_transport=hop_transport,

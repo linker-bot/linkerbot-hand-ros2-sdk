@@ -51,7 +51,9 @@ in the discovery settings instead.
 ## MiniCANFD
 
 Install the vendor driver/library with matching process architecture: `libcanbus.so` on Linux,
-`HCanbus.dll` on Windows. ROS and the SDK do not distribute these libraries.
+`HCanbus.dll` on Windows. By default, `linkerbot-transport` searches the system for the library.
+For a custom location, set `LINKERBOT_CANFD_LIB` to the full path of the library file.
+
 O6 with `protocol:=hop`, O20, L30 and O30 can use the manual `vendor_canfd` backend:
 
 ```bash

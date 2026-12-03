@@ -7,7 +7,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -79,6 +79,11 @@ class HandCommandClient:
     Prefer the async waits inside executor callbacks. Synchronous waits require
     another free executor thread; a single-threaded callback must never block
     waiting for messages that its own executor needs to receive.
+
+    command_semantics limits eagerly created publishers (default: all commands).
+    Observers run after client cache updates, outside its lock, on the ROS callback
+    thread; they must not mutate or retain mutable message references. The async
+    wait timer is allocated only when an async wait is first requested.
     """
 
     def __init__(
@@ -88,12 +93,28 @@ class HandCommandClient:
         *,
         status_capacity: int = 512,
         client_id: int | None = None,
+        command_semantics: Sequence[str] | None = None,
+        on_capabilities: Callable[[HandCapabilities], None] | None = None,
+        on_status_batch: Callable[[HandCommandStatusBatch], None] | None = None,
     ) -> None:
         root = driver_name.rstrip("/")
         if not root:
             raise ValueError("driver_name must not be empty")
         if type(status_capacity) is not int or status_capacity <= 0:
             raise ValueError("status_capacity must be a positive int")
+        semantics = tuple(
+            ("angles", *_RAW_COMMANDS)
+            if command_semantics is None
+            else command_semantics
+        )
+        if (
+            not semantics
+            or len(set(semantics)) != len(semantics)
+            or any(name not in ("angles", *_RAW_COMMANDS) for name in semantics)
+        ):
+            raise ValueError("command_semantics must contain unique supported commands")
+        self._on_capabilities = on_capabilities
+        self._on_status_batch = on_status_batch
         self._node = node
         self._driver_name = root
         self._status_capacity = status_capacity
@@ -111,13 +132,16 @@ class HandCommandClient:
         self._wait_timer = None
         self._readiness: DriverReadiness | None = None
         try:
-            self._angle_publisher = node.create_publisher(
-                HandJointCommand,
-                self._topic("command/angles"),
-                COMMAND_QOS,
-                event_callbacks=HIGH_RATE_PUBLISHER_EVENTS,
-            )
-            for semantic in _RAW_COMMANDS:
+            if "angles" in semantics:
+                self._angle_publisher = node.create_publisher(
+                    HandJointCommand,
+                    self._topic("command/angles"),
+                    COMMAND_QOS,
+                    event_callbacks=HIGH_RATE_PUBLISHER_EVENTS,
+                )
+            for semantic in semantics:
+                if semantic == "angles":
+                    continue
                 self._raw_publishers[semantic] = node.create_publisher(
                     HandRawCommand,
                     self._topic(f"command/{semantic}"),
@@ -141,12 +165,6 @@ class HandCommandClient:
                     STATUS_QOS,
                     callback_group=self._callback_group,
                 )
-            )
-            self._wait_timer = node.create_timer(
-                0.05,
-                self._poll_waits,
-                callback_group=self._callback_group,
-                clock=Clock(clock_type=ClockType.STEADY_TIME),
             )
             self._readiness = DriverReadiness(node, root)
         except Exception:
@@ -208,8 +226,23 @@ class HandCommandClient:
 
         This performs no device I/O. Read values from state/force_<name>.
         """
-        if name not in {"fn", "fns", "ft", "fts", "fd", "fds", "px"}:
-            raise ValueError("force field must be fn/fns/ft/fts/fd/fds/px")
+        if name not in {
+            "fn",
+            "fns",
+            "ft",
+            "fts",
+            "fd",
+            "fds",
+            "px",
+            "xyz",
+            "xs",
+            "ys",
+            "zs",
+            "t",
+        }:
+            raise ValueError(
+                "force field must be fn/fns/ft/fts/fd/fds/px/xyz/xs/ys/zs/t"
+            )
         with self._condition:
             self._require_alive()
             if self._capabilities is None:
@@ -418,6 +451,13 @@ class HandCommandClient:
         timeout = _positive_timeout(timeout_s)
         with self._condition:
             self._require_alive()
+            if self._wait_timer is None:
+                self._wait_timer = self._node.create_timer(
+                    0.05,
+                    self._poll_waits,
+                    callback_group=self._callback_group,
+                    clock=Clock(clock_type=ClockType.STEADY_TIME),
+                )
             future = Future(executor=self._node.executor)
             self._pending_waits.append(
                 _PendingWait(
@@ -529,6 +569,8 @@ class HandCommandClient:
             self._capabilities = message
             self._condition.notify_all()
         self._poll_waits()
+        if self._on_capabilities is not None:
+            self._on_capabilities(message)
 
     def _update_status(self, message: HandCommandStatus) -> None:
         with self._condition:
@@ -544,6 +586,8 @@ class HandCommandClient:
             if changed:
                 self._condition.notify_all()
         self._poll_waits()
+        if self._on_status_batch is not None:
+            self._on_status_batch(message)
 
     def _store_status_locked(self, message: HandCommandStatus) -> bool:
         if message.client_id != self._client_id or message.user_sequence == 0:

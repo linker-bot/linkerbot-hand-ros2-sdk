@@ -106,6 +106,16 @@ def test_discovered_nodes_isolate_global_identity_rules_and_keep_ros_settings():
             "/o6r/linkerbot_hand",
         ]
         assert all(node.get_parameter("use_sim_time").value for node in nodes)
+        for node, hand in zip(nodes, selected):
+            assert (
+                node.get_parameter("discovered_channel").value
+                == hand.candidate.channel.name
+            )
+            assert (
+                node.get_parameter("discovered_backend").value
+                == hand.candidate.channel.provider
+            )
+            assert node.describe_parameter("discovered_channel").read_only
         builders = [DeviceBuilder(), DeviceBuilder()]
         for node, builder in zip(nodes, builders):
             node._device_factory = builder
@@ -392,6 +402,21 @@ def test_single_missing_or_partial_target_never_becomes_a_driver(candidates, err
             scan=lambda _: _report(*candidates),
             emit=lambda _: None,
         )
+
+
+@pytest.mark.parametrize("key", [None, "shared-connection"])
+def test_distinct_channels_with_optional_connection_keys(key):
+    candidates = tuple(
+        replace(c, transport=replace(c.transport, connection_key=key))
+        for c in (_candidate(), _candidate("O6", HandSide.RIGHT, "can1"))
+    )
+    report = _report(*candidates)
+    if key is None:
+        selected = select_hands(DiscoveryConfig(), scan=lambda _: report)
+        assert len(selected) == 2
+    else:
+        with pytest.raises(ValidationError, match="one physical channel"):
+            select_hands(DiscoveryConfig(), scan=lambda _: report)
 
 
 def test_multi_skips_partial_but_reports_it_and_rejects_channel_conflicts():

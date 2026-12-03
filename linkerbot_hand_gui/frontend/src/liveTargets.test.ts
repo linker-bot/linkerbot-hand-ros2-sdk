@@ -1,0 +1,67 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { LiveTargets } from './liveTargets';
+afterEach(() => vi.useRealTimers());
+it('keeps only the latest target, spaces calls, and stops when input stops', async () => {
+  vi.useFakeTimers();
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn().mockImplementationOnce(() => new Promise<boolean>(r => { finish = r; })).mockResolvedValue(true);
+  const queue = new LiveTargets(send);
+  queue.offer(1); await vi.advanceTimersByTimeAsync(0);
+  queue.offer(2); queue.offer(3); await vi.advanceTimersByTimeAsync(1000);
+  expect(send.mock.calls).toEqual([[1]]);
+  finish(true); await vi.advanceTimersByTimeAsync(39);
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send.mock.calls).toEqual([[1], [3]]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(send).toHaveBeenCalledTimes(2);
+  queue.close();
+});
+it.each([false, 'reject'])('clears pending after failure (%s) without retry', async failure => {
+  vi.useFakeTimers();
+  let finish!: (ok: boolean) => void, reject!: (error: Error) => void;
+  const send = vi.fn(() => new Promise<boolean>((r, j) => { finish = r; reject = j; }));
+  const queue = new LiveTargets(send);
+  queue.offer(1); await vi.advanceTimersByTimeAsync(0); queue.offer(2);
+  if (failure === false) finish(false); else reject(new Error('offline'));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(send.mock.calls).toEqual([[1]]); queue.close();
+});
+it('pause clears pending and drains only the running call', async () => {
+  vi.useFakeTimers();
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>(r => { finish = r; }));
+  const queue = new LiveTargets(send);
+  queue.offer(1); await vi.advanceTimersByTimeAsync(0); queue.offer(2);
+  let done = false;
+  const drain = queue.drain().then(() => { done = true; });
+  expect(done).toBe(false); finish(true); await drain;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(send.mock.calls).toEqual([[1]]);
+  queue.close(); queue.offer(3); await vi.advanceTimersByTimeAsync(1000);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it('close cancels both pre-dispatch work and scheduled timers', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockResolvedValue(true);
+  const queue = new LiveTargets(send);
+  queue.offer(1); queue.close(); await vi.advanceTimersByTimeAsync(1000);
+  expect(send).not.toHaveBeenCalled();
+  const other = new LiveTargets(send);
+  other.offer(2); await vi.advanceTimersByTimeAsync(0); other.offer(3); other.close();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(send.mock.calls).toEqual([[2]]);
+});
+it('cancels a target even before the dispatch microtask starts', async () => {
+  const send = vi.fn().mockResolvedValue(true);
+  const queue = new LiveTargets(send, 0);
+  queue.offer(1);
+  await queue.drain();
+  expect(send).not.toHaveBeenCalled();
+  queue.offer(2);
+  queue.clear();
+  queue.offer(3);
+  await Promise.resolve();
+  expect(send.mock.calls).toEqual([[3]]);
+  queue.close();
+});

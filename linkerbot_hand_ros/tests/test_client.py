@@ -411,3 +411,39 @@ def test_client_id_must_be_a_nonzero_uint64(client_id):
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_selected_publishers_and_observers_share_existing_subscriptions(client_rig):
+    existing, _angle, _raw = client_rig
+    node = existing._node
+    caps, statuses = [], []
+    client = HandCommandClient(
+        node,
+        command_semantics=("angles",),
+        on_capabilities=caps.append,
+        on_status_batch=statuses.append,
+    )
+    try:
+        assert client._angle_publisher is not None
+        assert not client._raw_publishers
+        assert client._wait_timer is None
+        assert len(client._subscriptions) == 2
+        message = existing._capabilities
+        client._update_capabilities(message)
+        assert caps == [message] and client.model == message.identity.model
+        batch = HandCommandStatusBatch(
+            statuses=[
+                HandCommandStatus(client_id=client.client_id, user_sequence=1, stage=2)
+            ]
+        )
+        client._update_status_batch(batch)
+        assert statuses == [batch] and client.get_status(1).stage == 2
+    finally:
+        client.destroy()
+
+
+@pytest.mark.parametrize("semantics", [(), ("angles", "angles"), ("unknown",)])
+def test_invalid_command_selection_creates_no_entities(client_rig, semantics):
+    existing, _, _ = client_rig
+    with pytest.raises(ValueError, match="command_semantics"):
+        HandCommandClient(existing._node, command_semantics=semantics)

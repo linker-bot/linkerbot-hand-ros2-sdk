@@ -54,10 +54,7 @@ ros2 interface show linkerbot_hand_msgs/msg/HandJointCommand
 ```
 
 Confirm dependency checks pass, all three packages resolve to this workspace, and
-the GUI executable list includes `o6_gui_bridge`. GUI users should also verify their
-external `linker-sim-assets` checkout; follow [asset setup](gui.md)
-for missing or incomplete Git LFS files. Rebuilding ROS does not download or update
-that asset repository.
+the GUI executable list includes `hand_web`. Optional models are managed in the [Web console](gui.md).
 
 Open fresh terminals and [load the environment](quick_start.md#4-load-each-terminal).
 Rediscover devices and verify their capabilities and current state before sending targets.

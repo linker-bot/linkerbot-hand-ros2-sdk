@@ -13,11 +13,12 @@ source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
 source "$HOME/linkerbot_${ROS_DISTRO}_ws/install/setup.bash"
 cd "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros"
-python -m pip install pytest ruff
+python -m pip install pytest pytest-asyncio ruff
 export ROS_DOMAIN_ID=87
 export ROS_LOCALHOST_ONLY=1
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q \
-  linkerbot_hand_ros/tests linkerbot_hand_gui/test linkerbot_hand_msgs/test
+export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+python -m pytest -q linkerbot_hand_ros/tests linkerbot_hand_msgs/test
+python -m pytest -p asyncio --asyncio-mode=auto -q linkerbot_hand_gui/test
 ruff check .
 ruff format --check .
 ```
@@ -53,9 +54,6 @@ bash tests/docker/run.sh jazzy \
 测试容器使用本机发现，默认域号 87；可在运行前设置 `ROS_DOMAIN_ID` 更换基础域号，
 同样会检查是否已有其他 ROS 节点。
 
-若已按 [GUI 资源准备](linkerbot_hand_gui/README.md#准备模型资源)下载完整模型，
-运行前设置 `export LINKERBOT_HAND_ASSETS_ROOT=/实际路径/linker-sim-assets`，脚本会将
-该目录只读挂载并执行资源测试；未提供时会明确跳过 4 项外部资源测试。
 Jazzy 测试容器将 Fast DDS 设置为 UDPv4。生命周期启动和域占用检查在独立
 Python 进程中创建 ROS context，并继承选定的测试域，避免整套测试反复初始化后的
 发现状态影响跨进程验证。检查保留实际服务、事件与域占用断言，不重发生命周期变更。
