@@ -65,3 +65,7 @@ describes protocol progress, not mechanical target arrival.
 Inspect the returned stage for failure or supersession; receiving a terminal status alone does not prove success.
 
 [Back to overview](getting_started.md) · [简体中文](zh/client_waits.md)
+
+## Selective clients
+
+`HandCommandClient(node, root, command_semantics=("angles",))` creates only the requested command publishers; omitting this option preserves all command publishers. The async wait timer is created on the first wait, so clients that only publish do not run an idle wait timer. Optional `on_capabilities` and `on_status_batch` observers reuse the client's subscriptions. They run on the ROS callback thread, outside the client cache lock; treat messages as borrowed, read-only values and keep callbacks short.

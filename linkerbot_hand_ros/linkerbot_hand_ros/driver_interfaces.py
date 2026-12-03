@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from diagnostic_msgs.msg import DiagnosticArray
@@ -15,6 +16,8 @@ from linkerbot_hand import (
     HandDevice,
     HandSnapshot,
     LifecycleError,
+    SampleProjection,
+    TelemetrySemantic,
 )
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.lifecycle import LifecycleNode
@@ -61,6 +64,8 @@ class DriverInterfaces:
         self.management: ManagementInterface | None = None
         self.diagnostic_publisher: Any | None = None
         self._last_snapshot: HandSnapshot | None = None
+        self._sensor_probe_generation: int | None = None
+        self._sensor_variant: str | None = None
         self._state_worker = CacheChangeWorker(
             self.wait_and_publish_cached_state,
             self.publish_cached_state,
@@ -84,6 +89,8 @@ class DriverInterfaces:
         self._require_management().activate()
         self._require_commands().activate(capabilities)
         self._require_snapshot().reset()
+        self._sensor_probe_generation = None
+        self._sensor_variant = None
         self._last_snapshot = None
         self._require_snapshot().publish_capabilities(capabilities)
         self.apply_rates(self._configuration)
@@ -201,13 +208,32 @@ class DriverInterfaces:
         )
 
     def publish_runtime_capabilities(self) -> None:
-        """Republish zero-I/O SDK capability changes such as firmware fallback."""
+        """Publish capability changes and identify descriptor sensors once per connection."""
 
         with self._gate.admit() as admitted:
             if not admitted or not self._is_active():
                 return
             try:
-                capabilities = self._device().get_capabilities()
+                device = self._device()
+                capabilities = device.get_capabilities()
+                channel = capabilities.telemetry_channel(TelemetrySemantic.FORCE)
+                if (not capabilities.identity.sensor_variant and channel and channel.device_queried
+                        and channel.payload_projection is SampleProjection.TACTILE_DESCRIPTOR):
+                    snapshot = device.get_snapshot()
+                    generation = snapshot.connection_generation
+                    force = snapshot.force
+                    if self._sensor_probe_generation != generation:
+                        self._sensor_probe_generation = generation
+                        self._sensor_variant = None
+                    if force and force.meta.valid and force.meta.connection_generation == generation:
+                        types = dict.fromkeys(sensor.metadata.sensor_type for sensor in force.sensors)
+                        if types:
+                            if len(types) > 1:
+                                types.pop('NO_SENSOR', None)
+                            self._sensor_variant = ', '.join(types)
+                    if self._sensor_variant:
+                        capabilities = replace(capabilities, identity=replace(
+                            capabilities.identity, sensor_variant=self._sensor_variant))
                 self._require_snapshot().publish_capabilities_if_changed(capabilities)
             except Exception as error:
                 self._node.get_logger().error(

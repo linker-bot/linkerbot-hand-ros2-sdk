@@ -389,7 +389,20 @@ class FrequencyBenchmarkNode(Node):
             Parameter("force_hz", value=tactile_hz),
             *[
                 Parameter(f"force_{name}_hz", value=0.0)
-                for name in ("fn", "fns", "ft", "fts", "fd", "fds", "px")
+                for name in (
+                    "fn",
+                    "fns",
+                    "ft",
+                    "fts",
+                    "fd",
+                    "fds",
+                    "px",
+                    "xyz",
+                    "xs",
+                    "ys",
+                    "zs",
+                    "t",
+                )
             ],
             Parameter("publish_rate_hz", value=publish_hz),
             Parameter("diagnostic_rate_hz", value=diagnostic_hz),

@@ -5,7 +5,7 @@ Models share the same ROS messages and client; endpoints follow device capabilit
 | Model | Joints | Bus | Features |
 | --- | ---: | --- | --- |
 | [L6](l6.md) | 6 | CAN | Angles, speeds, torque mode, gains, limit compensation, tactile data |
-| [O6](o6.md) | 6 | CAN | Angles, speeds, accelerations, tactile data, O6 GUI |
+| [O6](o6.md) | 6 | CAN | Angles, speeds, accelerations, tactile data, Web console |
 | [L20Lite](l20lite.md) | 10 | CAN | Angles, speeds, accelerations, matrices and resultant/direction/proximity fields |
 | [L20](l20.md) | 16 | CAN | Angles, speeds, tactile data, fault clearing |
 | [O20](o20.md) | 16 | CAN FD | Angles, speeds, configuration readback, tactile data, fault clearing |

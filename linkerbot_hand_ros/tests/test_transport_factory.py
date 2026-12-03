@@ -57,6 +57,7 @@ def _driver_parameters(**overrides):
         "hop_transport": "",
         "hop_request_id": -1,
         "hop_brs": False,
+        "o30_tactile_batch_reads": True,
         "model": "l6",
         "side": "left",
         "transport_json": '{"backend":"socketcan","channel":"can0"}',
@@ -81,7 +82,20 @@ def _driver_parameters(**overrides):
         "force_hz": 0.0,
         **{
             f"force_{name}_hz": 0.0
-            for name in ("fn", "fns", "ft", "fts", "fd", "fds", "px")
+            for name in (
+                "fn",
+                "fns",
+                "ft",
+                "fts",
+                "fd",
+                "fds",
+                "px",
+                "xyz",
+                "xs",
+                "ys",
+                "zs",
+                "t",
+            )
         },
         "temperature_hz": 0.0,
         "current_hz": 0.0,

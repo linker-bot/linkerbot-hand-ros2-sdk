@@ -1,0 +1,13 @@
+string action
+string mode
+bool brs
+bool save
+string serial_number
+---
+bool success
+string mode
+string active_mode
+bool brs
+bool saved
+bool can_switch_mode
+string message

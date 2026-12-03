@@ -1,8 +1,10 @@
-"""Make the ament Python package importable from a source checkout."""
+"""Tests use a dedicated localhost ROS domain and never open device transports."""
 
+import os
 import sys
 from pathlib import Path
 
-PACKAGE_ROOT = Path(__file__).parents[1]
-if str(PACKAGE_ROOT) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+os.environ.setdefault("ROS_DOMAIN_ID", "219")
+os.environ.setdefault("ROS_LOCALHOST_ONLY", "1")

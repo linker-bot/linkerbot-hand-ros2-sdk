@@ -37,7 +37,20 @@ def test_benchmark_configures_rates_atomically_through_namespaced_service(accept
         "force_hz": 10.0,
         **{
             f"force_{name}_hz": 0.0
-            for name in ("fn", "fns", "ft", "fts", "fd", "fds", "px")
+            for name in (
+                "fn",
+                "fns",
+                "ft",
+                "fts",
+                "fd",
+                "fds",
+                "px",
+                "xyz",
+                "xs",
+                "ys",
+                "zs",
+                "t",
+            )
         },
         "publish_rate_hz": 50.0,
         "diagnostic_rate_hz": 1.0,

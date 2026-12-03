@@ -60,7 +60,7 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 | `angles_hz` | 100 | 角度反馈目标频率，由反馈策略选择查询/回包 |
 | `angle_feedback` | `adaptive` | 角度查询与命令反馈策略 |
 | `speeds_hz` | 0 | 实测速度 |
-| `force_hz` | 0 | 可用 fn + fns 的频率简写 |
+| `force_hz` | 0 | 描述符触觉的全部支持字段；旧协议保留 fn + fns |
 | `force_fn_hz`, `force_fns_hz`, `force_ft_hz`, `force_fts_hz`, `force_fd_hz`, `force_fds_hz`, `force_px_hz` | 0 | 具名触觉字段请求 |
 | `temperature_hz`, `current_hz`, `faults_hz`, `voltage_hz` | 0 | 相应实时状态查询 |
 | `torques_hz` | 0 | capability 声明的转矩通道；L6 为输出/模式，O30 为实测转矩 |

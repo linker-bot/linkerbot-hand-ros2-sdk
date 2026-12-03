@@ -72,8 +72,7 @@ git clone --branch main --depth 1 \
 ## 3. 构建并验证
 
 在已加载 ROS 和 venv 的终端构建。rosdep 根据三个包的声明安装系统依赖，
-包括 GUI 使用的 RViz、Joint State Publisher GUI 和 Robot State Publisher。
-URDF 和 mesh 不由 rosdep 安装，按下方 GUI 资源步骤单独准备。
+包括 Web 服务的 Python 依赖。可在页面内按需安装三维模型。
 
 ```bash
 cd "$HOME/linkerbot_${ROS_DISTRO}_ws"
@@ -91,7 +90,7 @@ ros2 interface show linkerbot_hand_msgs/msg/HandJointCommand
 ```
 
 确认 rosdep 检查成功，三个 `ros2 pkg prefix` 均指向当前工作空间；GUI 可执行文件列表
-应包含 `linkerbot_hand_gui o6_gui_bridge`，消息定义应正常显示。以上检查不连接设备或打开图形窗口。
+应包含 `linkerbot_hand_gui hand_web`，消息定义应正常显示。以上检查不连接设备或打开图形窗口。
 rosdep 的实际错误必须处理，单独的 `pkg_resources` 弃用警告不代表失败。
 构建命令显式指定当前 Python，避免 CMake 选择与 ROS ABI 不匹配的解释器。
 
@@ -121,7 +120,7 @@ source ~/linkerbot_jazzy_ws/install/setup.bash
 Jazzy 应为 `jazzy` / Python 3.12。一个终端只加载一个发行版；切换时打开新终端，
 分别使用对应的 venv、工作空间和构建产物。两者加载后均按下一节启动驱动、读取状态。
 
-需要 O6 可视化时，另按 [O6 图形界面](gui.md)准备模型资源；命令行使用无需下载资源。
+需要 O6 可视化时，另按 [Web 上位机](gui.md)准备模型资源；命令行使用无需下载资源。
 
 ## 5. 连接一只手
 
@@ -155,6 +154,6 @@ ros2 lifecycle set /linkerbot_hand cleanup
 ```
 
 最后在 launch 终端按 Ctrl+C。deactivate 只停止命令与轮询，cleanup 才关闭连接。
-接下来查看[型号功能](models.md)、[控制示例](examples.md)或 [O6 图形界面](gui.md)。
+接下来查看[型号功能](models.md)、[控制示例](examples.md)或 [Web 上位机](gui.md)。
 
 [返回总览](getting_started.md) · [English](../quick_start.md)

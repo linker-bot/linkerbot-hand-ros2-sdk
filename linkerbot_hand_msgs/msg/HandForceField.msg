@@ -1,4 +1,5 @@
-# fn, fns, ft, fts, fd, fds, or px. Scalar fields still have one value per sensor.
+# fn, fns, ft, fts, fd, fds, px, xyz, xs, ys, zs, or t.
+# Scalars have one value per sensor; xyz uses three values per element.
 string name
 ForceSensorValue[] sensors
 string query_channel

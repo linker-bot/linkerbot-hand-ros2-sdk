@@ -1,34 +1,31 @@
 from setuptools import find_packages, setup
 
-PACKAGE_NAME = "linkerbot_hand_gui"
-
+NAME = "linkerbot_hand_gui"
 setup(
-    name=PACKAGE_NAME,
+    name=NAME,
     version="0.1.0",
-    packages=find_packages(exclude=("tests",)),
+    packages=find_packages(exclude=("test",)),
+    package_data={
+        NAME: [
+            "resources/*.md",
+            "resources/*.json",
+            "resources/static/*",
+            "resources/static/assets/*",
+        ]
+    },
+    scripts=["scripts/hand_web"],
     data_files=[
-        ("share/ament_index/resource_index/packages", [f"resource/{PACKAGE_NAME}"]),
-        (
-            f"share/{PACKAGE_NAME}",
-            ["package.xml", "LICENSE", "README.md"],
-        ),
-        (f"share/{PACKAGE_NAME}/launch", ["launch/hand_gui.launch.py"]),
-        (f"share/{PACKAGE_NAME}/config", ["config/o6.rviz", "config/o6_preview.rviz"]),
-        (f"share/{PACKAGE_NAME}/test", ["test/test_o6_mapping.py"]),
+        ("share/ament_index/resource_index/packages", [f"resource/{NAME}"]),
+        (f"share/{NAME}", ["package.xml", "README.md", "LICENSE", "LICENSE-tactile-plot"]),
+        (f"share/{NAME}/launch", ["launch/hand_gui.launch.py"]),
     ],
-    install_requires=["setuptools", "PyYAML"],
+    install_requires=["setuptools", "aiohttp>=3.8", "PyYAML"],
     python_requires=">=3.10",
-    zip_safe=True,
+    zip_safe=False,
     maintainer="zhuzhixiang",
     maintainer_email="1849346915@qq.com",
-    description="O6 URDF slider preview and safe ROS 2 hand control bridge",
+    description="ROS 2 Web console for Linkerbot hands",
     license="MIT",
-    license_files=["LICENSE"],
+    license_files=["LICENSE", "LICENSE-tactile-plot"],
     url="https://github.com/linker-bot/linkerbot-hand-ros-sdk",
-    tests_require=["pytest"],
-    entry_points={
-        "console_scripts": [
-            "o6_gui_bridge = linkerbot_hand_gui.bridge_node:main",
-        ],
-    },
 )
