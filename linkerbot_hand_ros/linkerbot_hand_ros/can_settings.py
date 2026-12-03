@@ -1,8 +1,14 @@
 """Device-side CAN configuration managed by the owning lifecycle node."""
 
+import logging
 from dataclasses import replace
 
-from linkerbot_hand import CommandStage, HandDevice, TransportKind, get_declared_capabilities
+from linkerbot_hand import (
+    CommandStage,
+    HandDevice,
+    TransportKind,
+    get_declared_capabilities,
+)
 
 from .transport_config import SocketCANConfiguration, VendorCANFDConfiguration
 from .transport_factory import create_hand_device
@@ -81,7 +87,11 @@ def configure_can(device, configuration, channel, request, response, adopt):
             try:
                 alternate.open()
             except Exception:
-                pass
+                logging.getLogger(__name__).warning(
+                    "Could not open the device in %s mode; checking the original connection",
+                    mode,
+                    exc_info=True,
+                )
             else:
                 verify(alternate, mode)
                 adopt(alternate, config)

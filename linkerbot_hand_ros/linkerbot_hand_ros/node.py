@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import replace
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Protocol
 
 import rclpy
@@ -22,9 +22,10 @@ from rclpy.executors import (
 from rclpy.lifecycle import LifecycleNode, LifecycleState, TransitionCallbackReturn
 from rclpy.parameter import Parameter
 
-from .discovery_diagnostics import candidate_context, exception_details
-from .can_settings import configure_can
 from linkerbot_hand_msgs.srv import ConfigureCAN
+
+from .can_settings import configure_can
+from .discovery_diagnostics import candidate_context, exception_details
 from .driver_config import (
     DriverConfiguration,
     read_driver_configuration,
