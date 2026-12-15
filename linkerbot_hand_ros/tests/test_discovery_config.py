@@ -1,9 +1,11 @@
 """SDK-backed validation and serialization of discovery adapter recipes."""
 
+import json
 from pathlib import Path
 
 import can
 import pytest
+import yaml
 from linkerbot_hand import ValidationError
 from linkerbot_hand_ros.discovery_config import (
     channel_filter,
@@ -53,6 +55,56 @@ def test_all_backends_and_fd_recipes_round_trip_without_loading_library(tmp_path
     assert restored.hop_brs is True
 
 
+@pytest.mark.parametrize("encoding", ("json", "yaml"))
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {},
+        {"backends": ["socketcan"], "channels": ["can0"]},
+    ],
+)
+def test_discovery_settings_round_trip_through_plain_formats(settings, encoding):
+    config = parse_discovery_config(settings)
+    serialized = discovery_settings(config)
+    if encoding == "json":
+        restored = json.loads(json.dumps(serialized))
+    else:
+        restored = yaml.safe_load(yaml.safe_dump(serialized))
+    if hasattr(config, "rs485"):
+        assert isinstance(restored["rs485"], dict)
+    assert discovery_settings(parse_discovery_config(restored)) == serialized
+
+
+@pytest.mark.parametrize("ports", (None, ["/dev/ttyUSB0"]))
+@pytest.mark.parametrize("encoding", ("json", "yaml"))
+def test_rs485_discovery_settings_round_trip(ports, encoding):
+    from linkerbot_hand import discovery
+
+    if not hasattr(discovery, "RS485DiscoveryConfig"):
+        pytest.skip("RS485 discovery requires Hand SDK 1.0.1 or newer")
+    config = parse_discovery_config(
+        {
+            "backends": ["rs485"],
+            "rs485": {"ports": ports, "baudrate": 230400, "slave_ids": [1, 39]},
+        }
+    )
+    serialized = discovery_settings(config)
+    assert serialized["rs485"] == {
+        "ports": ports,
+        "baudrate": 230400,
+        "slave_ids": [1, 39],
+    }
+    if encoding == "json":
+        restored = json.loads(json.dumps(serialized))
+    else:
+        restored = yaml.safe_load(yaml.safe_dump(serialized))
+    assert parse_discovery_config(restored).rs485 == discovery.RS485DiscoveryConfig(
+        ports=None if ports is None else tuple(ports),
+        baudrate=230400,
+        slave_ids=(1, 39),
+    )
+
+
 @pytest.mark.parametrize(
     "settings",
     [
@@ -71,6 +123,11 @@ def test_all_backends_and_fd_recipes_round_trip_without_loading_library(tmp_path
         {"minicanfd": {"linux_channels": {0: [0], "0": [1]}}},
         {"minicanfd": {"linux_channels": {"4294967296": [0]}}},
         {"minicanfd": {"config": {"model": True}}},
+        {"rs485": {"unknown": 1}},
+        {"rs485": {"ports": "/dev/ttyUSB0"}},
+        {"rs485": {"ports": ["/dev/ttyUSB0", "/dev/ttyUSB0"]}},
+        {"rs485": {"baudrate": True}},
+        {"rs485": {"slave_ids": [0]}},
     ],
 )
 def test_invalid_discovery_settings_are_rejected(settings):

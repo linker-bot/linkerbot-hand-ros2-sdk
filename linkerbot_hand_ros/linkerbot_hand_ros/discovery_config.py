@@ -153,6 +153,19 @@ def parse_discovery_config(
         for name in ("pcan", "slcan"):
             if name in options:
                 options[name] = _python_can(options[name], name)
+        if "rs485" in options:
+            # Older SDKs can still parse CAN settings without this new type.
+            from linkerbot_hand.discovery import RS485DiscoveryConfig
+
+            rs485 = mapping(
+                options["rs485"],
+                {f.name for f in fields(RS485DiscoveryConfig)},
+                "rs485",
+            )
+            for name in ("ports", "slave_ids"):
+                if rs485.get(name) is not None:
+                    rs485[name] = _sequence(rs485[name], f"rs485.{name}")
+            options["rs485"] = RS485DiscoveryConfig(**rs485)
         if "minicanfd" in options:
             mini = mapping(
                 options["minicanfd"],
@@ -215,6 +228,12 @@ def discovery_settings(config: DiscoveryConfig) -> dict:
                 ),
                 "bus_options": dict(value.bus_options),
                 "fd_timing": None if value.fd_timing is None else dict(value.fd_timing),
+            }
+        elif item.name == "rs485":
+            result[item.name] = {
+                "ports": None if value.ports is None else list(value.ports),
+                "baudrate": value.baudrate,
+                "slave_ids": list(value.slave_ids),
             }
         elif item.name == "minicanfd":
             result[item.name] = {
