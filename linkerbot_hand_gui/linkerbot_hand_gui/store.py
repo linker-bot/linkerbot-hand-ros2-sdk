@@ -33,6 +33,23 @@ FEEDBACK_MAX_AGE_S = 2.0
 RAW_COMMANDS = ("speeds", "current_limits", "torques_limits", "torques")
 
 
+def _first_sensor_layout(previous: dict, current: dict) -> bool:
+    """The first descriptor read can publish metadata before its service reply."""
+    if (
+        not previous.get("verified")
+        or previous.get("connection_generation") is None
+        or previous.get("tactile_state") != "undiscovered"
+        or previous.get("sensors")
+        or current.get("tactile_state") not in ("available", "absent", "unsupported")
+    ):
+        return False
+    return current == {
+        **previous,
+        "sensors": current.get("sensors"),
+        "tactile_state": current["tactile_state"],
+    }
+
+
 def _validated_raw(values, ranges):
     if not ranges or not isinstance(values, list) or len(values) != len(ranges):
         raise RequestError("原值数量与设备声明的通道数不一致")
@@ -179,7 +196,11 @@ class StateStore:
             device = self.devices[name]
             if device.description == value:
                 return
-            if device.description is not None:
+            # Discovery only fills an empty sensor layout. Keep the session
+            # (including the pending query) when all control metadata matches.
+            if device.description is not None and not _first_sensor_layout(
+                device.description, value
+            ):
                 previous_info = device.samples.get("device_info")
                 self.invalidate(
                     device,
@@ -652,6 +673,9 @@ class StateStore:
         with self.lock:
             epoch = device.epoch
             generation = (device.description or {}).get("connection_generation")
+            identity = (
+                device.samples.get("device_info") if name == "get_sensor_info" else None
+            )
             if (
                 session not in self.sessions
                 or self.devices.get(device.name) is not device
@@ -715,9 +739,19 @@ class StateStore:
                 and generation is not None
                 and int(current.get("connection_generation", 0)) > int(generation)
             )
+            current_info = device.samples.get("device_info")
+            identity_changed = identity is not None and (
+                current_info is None
+                or any(
+                    identity.payload.get(key)
+                    and identity.payload[key] != current_info.payload.get(key)
+                    for key in ("serial_number", "microcontroller_uid", "product_code")
+                )
+            )
             if (
                 self.devices.get(device.name) is not device
                 or not device.present
+                or identity_changed
                 or (device.epoch != epoch and not recovered)
                 or session not in self.sessions
             ):

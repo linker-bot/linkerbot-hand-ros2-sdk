@@ -795,6 +795,75 @@ async def test_foreign_publishers_invalidate_feedback_and_acknowledgements():
         context.try_shutdown()
 
 
+@pytest.mark.parametrize("model", ["O30", "A30"])
+async def test_first_sensor_query_preserves_the_web_session(model):
+    from linkerbot_hand import SUPPORTED_MODELS
+
+    from linkerbot_hand_msgs.msg import SensorInfo
+    from linkerbot_hand_msgs.srv import GetSensorInfo
+
+    if model not in SUPPORTED_MODELS:
+        pytest.skip(f"{model} SDK required")
+    context = Context()
+    rclpy.init(args=[], context=context)
+    store = StateStore()
+    runtime = RosRuntime(store, context)
+    driver = TestDriver(context, "/web_sensors", model.lower(), "right")
+    root = driver.get_fully_qualified_name()
+    driver.cap.sensors = []
+    driver.metadata.publish(driver.cap)
+    calls = []
+
+    def sensors(request, response):
+        calls.append("get_sensor_info")
+        driver.cap.tactile_state = "available"
+        driver.cap.sensors = [
+            TactileSensorLayout(sensor_name="thumb", sensor_type="TSSP_JZG")
+        ]
+        driver.metadata.publish(driver.cap)
+        response.success = True
+        response.sensors = [SensorInfo(sensor_name="thumb", sensor_type="TSSP_JZG")]
+        return response
+
+    driver.create_service(GetSensorInfo, "~/get_sensor_info", sensors)
+    runtime.executor.add_node(driver)
+    runtime.start()
+    session = store.open_session()
+    try:
+        await wait_for(
+            lambda: (
+                root in store.devices
+                and "get_sensor_info"
+                in store.devices[root].interfaces.get("services", ())
+                and store.devices[root].generation
+            )
+        )
+        device = store.devices[root]
+        request = {
+            "device": root,
+            "epoch": device.epoch,
+            "generation": device.generation,
+            "action": "service",
+        }
+        assert device.description["tactile_state"] == "undiscovered" and not calls
+        info = await asyncio.to_thread(
+            store.operate, session, dict(request, request_id=1, name="get_sensor_info")
+        )
+        await wait_for(lambda: device.description["tactile_state"] == "available")
+        assert info["response"]["sensors"][0]["sensor_type"] == "TSSP_JZG"
+        assert calls == ["get_sensor_info"] and device.epoch == request["epoch"]
+        assert not driver.commands
+    finally:
+        store.close_session(session)
+        runtime.executor.shutdown(timeout_sec=5)
+        runtime.thread.join(timeout=5)
+        driver.trigger_deactivate()
+        driver.trigger_cleanup()
+        driver.destroy_node()
+        runtime.node.close()
+        context.try_shutdown()
+
+
 async def test_driver_service_catalog_and_acknowledged_force_target():
     from sensor_msgs.msg import JointState
 

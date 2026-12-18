@@ -163,6 +163,100 @@ def test_manual_service_and_topic_use_their_own_declared_ranges(rig):
     assert client.calls == [[4]]
 
 
+def test_first_sensor_layout_keeps_an_inflight_read_and_existing_feedback(rig):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    store, device, client, session, _ = rig
+    initial = dict(description(), protocol="hop", tactile_state="undiscovered")
+    store.description(device.name, initial)
+    store.static_identity(device.name, {"serial_number": "same-device"})
+    store.update(device.name, "angles", angles())
+    device.interfaces = {"services": ["get_sensor_info"]}
+    before = store.snapshot(session)[0]
+    entered, release = Event(), Event()
+    calls = []
+
+    def read(name, values):
+        calls.append((name, values))
+        entered.set()
+        assert release.wait(2)
+        return {"success": True, "sensors": [{"sensor_name": "thumb"}]}
+
+    client.request_service = read
+    operation = request(device, action="service", name="get_sensor_info")
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(store.operate, session, operation)
+        try:
+            assert entered.wait(2)
+            discovered = dict(
+                initial,
+                tactile_state="available",
+                sensors=[{"sensor_name": "thumb", "fields": [{"semantic": "fn"}]}],
+            )
+            store.description(device.name, discovered)
+            with pytest.raises(RequestError, match="通道忙"):
+                store.operate(session, dict(operation, request_id=2))
+        finally:
+            release.set()
+        result = pending.result(timeout=2)
+
+    assert calls == [("get_sensor_info", None)]
+    assert result["response"]["sensors"] == [{"sensor_name": "thumb"}]
+    after = store.snapshot(session)[0]
+    assert after["description"] == discovered
+    for key in (
+        "epoch",
+        "generation",
+        "interfaces",
+        "streams",
+        "history",
+        "device_info",
+    ):
+        assert after[key] == before[key]
+    # A later layout revision is not initial discovery and must invalidate edits.
+    store.description(device.name, dict(discovered, sensors=[]))
+    assert device.epoch != before["epoch"]
+
+
+@pytest.mark.parametrize(
+    "change", ["generation", "serial", "driver", "controls", "closed"]
+)
+def test_sensor_discovery_does_not_mask_an_unrelated_change(rig, change):
+    store, device, client, session, _ = rig
+    initial = dict(description(), protocol="hop", tactile_state="undiscovered")
+    store.description(device.name, initial)
+    store.static_identity(device.name, {"serial_number": "first"})
+    device.interfaces = {"services": ["get_sensor_info"]}
+    calls = []
+
+    def read(name, values):
+        calls.append(name)
+        updated = dict(
+            initial, tactile_state="absent", sensors=[{"sensor_type": "NO_SENSOR"}]
+        )
+        if change == "generation":
+            updated["connection_generation"] = "2"
+        elif change == "serial":
+            store.static_identity(device.name, {"serial_number": "other"})
+        elif change == "driver":
+            store.remove(device.name)
+            store.add(device.name, Client())
+        elif change == "controls":
+            updated["joints"] = list(reversed(updated["joints"]))
+        elif change == "closed":
+            store.close_session(session)
+        store.description(device.name, updated)
+        return {"success": True, "sensors": []}
+
+    client.request_service = read
+    with pytest.raises(RequestError, match="操作期间设备连接发生变化"):
+        store.operate(
+            session, request(device, action="service", name="get_sensor_info")
+        )
+    assert calls == ["get_sensor_info"]
+
+
 def test_recover_accepts_new_verified_description_before_response(rig):
     store, device, client, session, _ = rig
     store.description(
