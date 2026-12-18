@@ -139,7 +139,8 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
   const mounted = useRef(false), blocked = useRef(false), pausingRef = useRef(false);
   const { enabled: forced, error: forceError } = mode;
   const available = device.interfaces?.services.includes('force_set_angles') ?? false;
-  type Edit = { index: number; value: number; forced: boolean };
+  type Pose = 'open' | 'fist';
+  type Edit = ({ index: number; value: number } | { pose: Pose }) & { forced: boolean };
   const queue = useRef<LiveTargets<Edit> | null>(null);
   const disabled = !active || !connected || device.detail === false || !device.ready || device.paused || device.busy || pausing || Boolean(device.connection.angle_echo_test) || (forced && (!available || Boolean(forceError)));
   blocked.current = disabled || pausingRef.current;
@@ -165,6 +166,10 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
   useEffect(() => { queue.current?.clear(); }, [finger,percent]);
   const edit = (index: number, value: number) => {
     if (!blocked.current) queue.current?.offer({ index, value, forced });
+  };
+  const poseUnavailable = device.description?.pose_unavailable;
+  const applyPose = (pose: Pose) => {
+    if (!blocked.current && poseUnavailable === '') queue.current?.offer({ pose, forced });
   };
   const changeMode = async (enabled: boolean) => {
     if (pausingRef.current || (enabled && !available)) return;
@@ -210,7 +215,15 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
   const queryDisabled = !connected || !device.connection.polling_configurable || pausing || device.busy || Boolean(device.connection.angle_echo_test);
   if (!active) return null;
   return <section className="surface controls">
-    <div className="surface-header"><h2>关节控制</h2><span className="muted">{device.description?.joints.length || 0} 通道 · 滑动实时发送</span></div>
+    <div className="surface-header joint-header">
+      <h2>关节控制</h2>
+      <span className="muted" id="joint-hint">{poseUnavailable || `${device.description?.joints.length || 0} 通道 · 滑动实时发送`}</span>
+      <div className="hand-poses" role="group" aria-label="整手动作" aria-describedby="joint-hint">
+        整手
+        <button type="button" className="button" disabled={disabled || poseUnavailable !== ''} onClick={() => applyPose('open')}>张开</button>
+        <button type="button" className="button" disabled={disabled || poseUnavailable !== ''} onClick={() => applyPose('fist')}>握拳</button>
+      </div>
+    </div>
     <div className="joint-options"><div className="segmented" role="group" aria-label="手指筛选">{[['thumb','拇指'],['index','食指'],['middle','中指'],['ring','无名指'],['pinky','小指'],['all','全部']].map(([key,label])=><button type="button" key={key} aria-pressed={finger===key} onClick={()=>setFinger(key)}>{label}</button>)}</div><div className="segmented units" role="group" aria-label="角度显示单位"><button type="button" aria-pressed={percent} disabled={!device.description?.joints.every(j=>j.percent_mapping.supported)} onClick={()=>setPercent(true)}>Percent %</button><button type="button" aria-pressed={!percent} onClick={()=>setPercent(false)}>{device.description?.joints.every(j=>j.raw_angle_range.minimum===0&&j.raw_angle_range.maximum===255)?'Raw 0–255':'Raw 原始值'}</button></div></div>
     <div className="query-controls" aria-label="设备查询开关">
       <label><input type="checkbox" aria-label="角度查询" checked={anglesEnabled} disabled={queryDisabled || Number(device.connection.angles_resume_hz) === 0} onChange={e => void changePolling(e.target.checked, forceEnabled)} />角度查询</label>

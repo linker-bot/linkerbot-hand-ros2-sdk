@@ -24,6 +24,7 @@ from .polling import (
     mark_resumed_samples,
     query_disabled,
 )
+from .poses import pose_values
 
 HISTORY_SIZE = 240
 MAX_DEVICES = 32
@@ -121,6 +122,37 @@ class Device:
     angles_before_polling: Sample | None = None
     samples_before_polling: dict[str, Sample] = field(default_factory=dict)
     control_lock: object = field(default_factory=threading.Lock)
+
+
+def _angle_target(device: Device, session: str, request: dict) -> list[float]:
+    joints = device.description["joints"]
+    if "pose" in request:
+        if any(key in request for key in ("index", "value", "values")):
+            raise RequestError("整手预设不能同时指定其他角度")
+        try:
+            values = pose_values(device.description, request["pose"])
+        except ValueError as error:
+            raise RequestError(str(error)) from error
+        return _validated_raw(values, [joint["raw_angle_range"] for joint in joints])
+
+    index, value = request.get("index"), request.get("value")
+    if type(index) is not int or not 0 <= index < len(joints):
+        raise RequestError("控制通道无效")
+    if type(value) not in (int, float) or (
+        type(value) is float and not math.isfinite(value)
+    ):
+        raise RequestError("目标必须是有限数值")
+    raw_range = joints[index]["raw_angle_range"]
+    if not raw_range["minimum"] <= value <= raw_range["maximum"]:
+        raise RequestError("目标超出设备声明范围")
+    if raw_range["integer_only"] and not float(value).is_integer():
+        raise RequestError("该通道需要整数原始值")
+    # Reuse accepted targets during one live lease; unsent UI edits
+    # never enter this vector. A new lease starts from fresh feedback.
+    baseline = device.target if device.owner == session else None
+    target = list(baseline or device.samples["angles"].payload["raw"])
+    target[index] = float(value)
+    return target
 
 
 class StateStore:
@@ -905,24 +937,7 @@ class StateStore:
                     raise RequestError("发送已暂停，或尚无有效的设备角度反馈")
                 if request.get("generation") != device.generation:
                     raise RequestError("设备连接代次已变化")
-                index, value = request.get("index"), request.get("value")
-                joints = device.description["joints"]
-                if type(index) is not int or not 0 <= index < len(joints):
-                    raise RequestError("控制通道无效")
-                if type(value) not in (int, float) or (
-                    type(value) is float and not math.isfinite(value)
-                ):
-                    raise RequestError("目标必须是有限数值")
-                raw_range = joints[index]["raw_angle_range"]
-                if not raw_range["minimum"] <= value <= raw_range["maximum"]:
-                    raise RequestError("目标超出设备声明范围")
-                if raw_range["integer_only"] and not float(value).is_integer():
-                    raise RequestError("该通道需要整数原始值")
-                # Reuse accepted targets during one live lease; unsent UI edits
-                # never enter this vector. A new lease starts from fresh feedback.
-                baseline = device.target if device.owner == session else None
-                target = list(baseline or device.samples["angles"].payload["raw"])
-                target[index] = float(value)
+                target = _angle_target(device, session, request)
                 epoch = device.epoch
             try:
                 publication = (

@@ -12,6 +12,7 @@ export interface DeviceDescription {
   connection_generation: string; verified: boolean; model: string; side: string;
   protocol: string; transport: string; angle_command_feedback: boolean;
   actions: string[]; joints: Joint[];
+  pose_unavailable?: string;
   tactile_state?: string;
   streams: { semantic: string; stale_after_s: number }[];
   sensors: SensorLayout[];

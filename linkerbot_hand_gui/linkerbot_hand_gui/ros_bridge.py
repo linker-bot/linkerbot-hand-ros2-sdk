@@ -57,6 +57,7 @@ from .polling import (
     mark_resumed_samples,
     shortcut_rates,
 )
+from .poses import pose_unavailable
 from .wire import to_wire
 
 _ECHO_PARAMETERS = ("angle_echo_test", "command_rate_hz")
@@ -1310,6 +1311,7 @@ def _web_description(message):
             )
         },
         "actions": [action for action in ("enable", "disable") if value[action]],
+        "pose_unavailable": pose_unavailable(value),
         "joints": [
             {
                 "index": index,
