@@ -140,7 +140,10 @@ def test_temporary_graph_absence_preserves_identity_only_for_the_same_publisher(
     binding = Binding(b"original".hex(), client)
     topics = []
     endpoint = SimpleNamespace(
-        node_namespace="/", node_name="hand", endpoint_gid=b"original"
+        node_namespace="/",
+        node_name="hand",
+        endpoint_gid=b"original",
+        topic_type="linkerbot_hand_msgs/msg/HandDeviceDescription",
     )
     bridge = SimpleNamespace(
         store=store,
@@ -149,6 +152,8 @@ def test_temporary_graph_absence_preserves_identity_only_for_the_same_publisher(
         get_publishers_info_by_topic=lambda _: [endpoint],
         _read_parameters=lambda *_: None,
         _refresh_identity=lambda *_: None,
+        _refresh_interfaces=lambda *_: None,
+        _expire_operations=lambda *_: None,
         _refresh_force_streams=lambda *_: None,
     )
 
@@ -375,7 +380,8 @@ async def test_ros_graph_websocket_command_tactile_and_cleanup(
             )
         )
         for binding in runtime.node.bindings.values():
-            assert binding.client._raw_publishers == {}
+            assert "speeds" in binding.client._raw_publishers
+            assert "stall_detection_times" not in binding.client._raw_publishers
             assert binding.client._wait_timer is None
             for suffix in ("_internal/description", "command/status"):
                 topic = f"{binding.client.driver_name}/{suffix}"
@@ -732,6 +738,319 @@ async def test_power_services_correlate_early_ack_without_motion():
         context.try_shutdown()
 
 
+async def test_foreign_publishers_invalidate_feedback_and_acknowledgements():
+    from linkerbot_hand_msgs.srv import GetDeviceInfo, SubmitCommand
+
+    context = Context()
+    rclpy.init(args=[], context=context)
+    store = StateStore()
+    runtime = RosRuntime(store, context)
+    driver = TestDriver(context, "/web_owners", "l6", "right")
+    root = driver.get_fully_qualified_name()
+    driver.create_service(SubmitCommand, "~/clear_faults", lambda req, res: res)
+    other = Node("web_replay", context=context, enable_rosout=False)
+    identity_requests = []
+
+    def foreign_identity(request, response):
+        identity_requests.append(request)
+        return identity_reply("unrelated")
+
+    other.create_service(GetDeviceInfo, f"{root}/get_device_info", foreign_identity)
+    runtime.executor.add_node(driver)
+    runtime.executor.add_node(other)
+    runtime.start()
+    try:
+        await wait_for(
+            lambda: root in store.devices and store.snapshot("observer")[0]["ready"]
+        )
+        device = store.devices[root]
+        await wait_for(lambda: "clear_faults" in device.interfaces.get("services", ()))
+        epoch = device.epoch
+        angles = other.create_publisher(
+            HandJointState, f"{root}/state/angles", STATE_QOS
+        )
+        status = other.create_publisher(
+            HandCommandStatusBatch, f"{root}/command/status", STATUS_QOS
+        )
+        await wait_for(lambda: device.epoch != epoch and not device.client.is_ready())
+        await wait_for(lambda: "services" in device.interfaces)
+        assert "angles" not in device.samples and not device.history
+        assert "angles" not in device.interfaces["topics"]
+        assert "clear_faults" not in device.interfaces["services"]
+        assert "get_device_info" not in device.interfaces["services"]
+        assert "device_info" not in device.samples and not identity_requests
+        other.destroy_publisher(angles)
+        other.destroy_publisher(status)
+        await wait_for(lambda: store.snapshot("observer")[0]["ready"])
+        assert "clear_faults" in device.interfaces["services"]
+        assert not identity_requests
+    finally:
+        runtime.executor.shutdown(timeout_sec=5)
+        runtime.thread.join(timeout=5)
+        other.destroy_node()
+        driver.trigger_deactivate()
+        driver.trigger_cleanup()
+        driver.destroy_node()
+        runtime.node.close()
+        context.try_shutdown()
+
+
+async def test_driver_service_catalog_and_acknowledged_force_target():
+    from sensor_msgs.msg import JointState
+
+    from linkerbot_hand_msgs.msg import (
+        HandDeviceInfo,
+        HandFaultState,
+        HandRawCommand,
+        HandStallProtectionState,
+    )
+    from linkerbot_hand_msgs.srv import (
+        ForceSetAngles,
+        GetDeviceInfo,
+        GetRawValues,
+        SetRawValues,
+        SubmitCommand,
+    )
+
+    context = Context()
+    rclpy.init(args=[], context=context)
+    store = StateStore()
+    runtime = RosRuntime(store, context)
+    driver = TestDriver(context, "/web_services", "o30", "right")
+    root = driver.get_fully_qualified_name()
+    version = ["0.0.3"]
+    calls = []
+
+    def identity(request, response):
+        response.success = True
+        response.info = HandDeviceInfo(model="O30", protocol_version=version[0])
+        return response
+
+    def read(request, response):
+        assert request.timeout_s > 0
+        response.success = True
+        response.raw = [7.0] * 20
+        return response
+
+    def write(request, response):
+        calls.append(request)
+        response.accepted = True
+        response.command_id = 2**60 + len(calls)
+        driver.status.publish(
+            HandCommandStatusBatch(
+                statuses=[
+                    HandCommandStatus(
+                        command_id=response.command_id,
+                        user_sequence=getattr(request, "user_sequence", 0),
+                        stage=3,
+                        ack_support=1,
+                    )
+                ]
+            )
+        )
+        return response
+
+    for kind, name, callback in (
+        (GetDeviceInfo, "get_device_info", identity),
+        (GetRawValues, "get_configured_speeds", read),
+        (SetRawValues, "set_stall_detection_times", write),
+        (ForceSetAngles, "force_set_angles", write),
+        (SubmitCommand, "clear_faults", write),
+        (GetRawValues, "get_arbitrary_setting", read),
+        (GetRawValues, "set_stall_hold_currents", read),
+    ):
+        driver.create_service(kind, f"~/{name}", callback)
+    driver.create_subscription(
+        HandRawCommand, "~/command/speeds", driver.command, COMMAND_QOS
+    )
+    streams = {
+        "joint_states": driver.create_publisher(
+            JointState, "~/joint_states", STATE_QOS
+        ),
+        "faults": driver.create_publisher(HandFaultState, "~/state/faults", STATE_QOS),
+        "stall_protection": driver.create_publisher(
+            HandStallProtectionState, "~/state/stall_protection", METADATA_QOS
+        ),
+    }
+    runtime.executor.add_node(driver)
+    runtime.start()
+    try:
+        await wait_for(
+            lambda: (
+                root in store.devices and "device_info" in store.devices[root].samples
+            )
+        )
+        device = store.devices[root]
+        await wait_for(
+            lambda: "set_stall_detection_times" in device.interfaces.get("services", [])
+        )
+        assert "force_set_angles" not in device.interfaces["services"]
+        assert "clear_faults" not in device.interfaces["services"]
+        assert "get_arbitrary_setting" not in device.interfaces["services"]
+        assert "set_stall_hold_currents" not in device.interfaces["services"]
+        assert set(device.interfaces["writers"]) == {"speeds", "stall_detection_times"}
+        assert len(device.interfaces["channels"]["configured_speeds"]) == 20
+        with pytest.raises(ValueError):
+            device.client.request_service("get_arbitrary_setting")
+        version[0] = "0.0.4"
+        await asyncio.to_thread(device.client.request_service, "get_device_info")
+        await wait_for(lambda: "force_set_angles" in device.interfaces["services"])
+        assert "clear_faults" in device.interfaces["services"]
+        assert set(streams) <= set(device.interfaces["topics"])
+        for publisher in streams.values():
+            publisher.publish(
+                publisher.msg_type(
+                    header=Header(stamp=driver.get_clock().now().to_msg())
+                )
+            )
+        await wait_for(lambda: set(streams) <= set(device.samples))
+        result = await asyncio.to_thread(
+            device.client.request_service, "get_configured_speeds"
+        )
+        assert result["raw"] == [7] * 20
+        written = await asyncio.to_thread(
+            device.client.request_service, "set_stall_detection_times", [20] * 20
+        )
+        assert written["command_id"] == str(2**60 + 1)
+        assert written["user_sequence"] == str(calls[0].user_sequence)
+        cleared = await asyncio.to_thread(device.client.request_service, "clear_faults")
+        assert cleared["command_id"] == str(2**60 + 2)
+        assert isinstance(calls[1], SubmitCommand.Request)
+        publication = await asyncio.to_thread(device.client.force_set_angles, [21] * 20)
+        assert len(calls) == 3 and not driver.commands
+        assert calls[2].user_sequence == publication.user_sequence
+        assert calls[2].representation == ForceSetAngles.Request.REPRESENTATION_RAW
+        assert list(calls[2].values) == [21] * 20
+        assert device.statuses[-1]["stage"] == 3
+        assert device.statuses[-1]["user_sequence"] == str(publication.user_sequence)
+        device.client.set_speeds([22] * 20)
+        await wait_for(lambda: len(driver.commands) == 1)
+        assert list(driver.commands[0].raw) == [22] * 20
+    finally:
+        runtime.executor.shutdown(timeout_sec=5)
+        runtime.thread.join(timeout=5)
+        driver.trigger_deactivate()
+        driver.trigger_cleanup()
+        driver.destroy_node()
+        runtime.node.close()
+        context.try_shutdown()
+
+
+@pytest.mark.parametrize(
+    "stage,ack_support,reason",
+    [
+        (2, 0, "不支持 ACK"),
+        (3, 0, "不支持 ACK"),
+        (4, 1, "执行失败"),
+        (5, 1, "已被取代"),
+        (2, 1, "超时"),
+    ],
+)
+def test_force_target_needs_matching_terminal_ack(
+    monkeypatch, stage, ack_support, reason
+):
+    from linkerbot_hand_msgs.srv import ForceSetAngles
+
+    monkeypatch.setattr("linkerbot_hand_gui.ros_bridge._ACK_TIMEOUT_S", 0.01)
+    bridge = object.__new__(RosBridge)
+    bridge.store = StateStore()
+    binding = Binding("driver", SimpleNamespace(client_id=123))
+    device = bridge.store.add("/hand", binding.client)
+    device.interfaces = {"services": ["force_set_angles"]}
+    requests = []
+
+    def submit(binding, client, request):
+        requests.append(request)
+        ack = {
+            "client_id": "0",
+            "user_sequence": str(request.user_sequence),
+            "command_id": "99",
+            "stage": 3,
+        }
+        bridge._operation_statuses(
+            device.name,
+            binding,
+            [
+                {**ack, "user_sequence": "123"},
+                {**ack, "command_id": "100"},
+                {**ack, "client_id": "456"},
+                {**ack, "stage": stage, "ack_support": ack_support},
+            ],
+        )
+        return ForceSetAngles.Response(accepted=True, command_id=99)
+
+    bridge._call_parameters = submit
+    with pytest.raises(RuntimeError, match=reason):
+        bridge._force_set_angles(device.name, binding, [10] * 20)
+    assert len(requests) == 1 and not binding.operation_ids
+    expected = [1, 0] if stage == 3 else [1, stage]
+    if stage == 2 and ack_support == 1:
+        expected.append(0)
+    assert [s["stage"] for s in device.statuses] == expected
+
+
+def test_missing_status_expires_and_never_blocks_disable(monkeypatch):
+    monkeypatch.setattr("linkerbot_hand_gui.ros_bridge._MAX_PENDING", 1)
+    bridge = object.__new__(RosBridge)
+    bridge.store = StateStore()
+    binding = Binding("driver", SimpleNamespace(client_id=123))
+    device = bridge.store.add("/hand", binding.client)
+    sent = []
+
+    def submit(*_):
+        sent.append(1)
+        return SimpleNamespace(accepted=True, command_id=len(sent))
+
+    bridge._call_parameters = submit
+    bridge._operate_device(device.name, binding, "enable")
+    with pytest.raises(RuntimeError, match="尚未完成"):
+        bridge._operate_device(device.name, binding, "enable")
+    bridge._operate_device(device.name, binding, "disable")
+    assert list(binding.operation_ids) == ["2"]
+    binding.operation_ids["2"].deadline = 0
+    bridge._expire_operations(device.name, binding)
+    bridge._operation_statuses(
+        device.name,
+        binding,
+        [{"command_id": "2", "client_id": "0", "user_sequence": "0", "stage": 3}],
+    )
+    assert not binding.operation_ids
+    assert [(s["command_id"], s["stage"]) for s in device.statuses] == [
+        ("1", 1),
+        ("1", 0),
+        ("2", 1),
+        ("2", 0),
+    ]
+    assert len(sent) == 2
+
+
+def test_connection_change_aborts_force_wait_before_late_ack():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from linkerbot_hand_msgs.srv import ForceSetAngles
+
+    bridge = object.__new__(RosBridge)
+    bridge.store = StateStore()
+    binding = Binding("driver", SimpleNamespace(client_id=123))
+    device = bridge.store.add("/hand", binding.client)
+    device.interfaces = {"services": ["force_set_angles"]}
+    bridge._call_parameters = lambda *_: ForceSetAngles.Response(
+        accepted=True, command_id=99
+    )
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(
+            bridge._force_set_angles, device.name, binding, [10] * 20
+        )
+        deadline = time.monotonic() + 1
+        while not binding.operation_ids and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert binding.operation_ids
+        binding.reset_operations()
+        with pytest.raises(RuntimeError, match="连接已变化"):
+            result.result(timeout=1)
+    assert not binding.operation_ids
+
+
 def test_fault_diagnostics_are_separate_and_do_not_overwrite_transport_metrics():
     store = StateStore()
     device = store.add("/right/hand", SimpleNamespace())
@@ -817,6 +1136,7 @@ def test_queued_old_state_cannot_become_ready_under_a_new_connection(
     store.description("/hand", old_description)
     binding = Binding("same-driver", client)
     binding.state_generation, binding.state_source_floor = 2, 100
+    binding.sources = {"angles": b"driver".hex()}
     new_description = _web_description(
         device_description_to_message(caps, connection_generation=2)
     )
@@ -831,6 +1151,7 @@ def test_queued_old_state_cannot_become_ready_under_a_new_connection(
     receive = RosBridge._receiver(bridge, "/hand", binding, "angles")
     message = HandJointState(header=Header(stamp=Time(sec=ros_stamp)), raw=[17.0] * 6)
     receive(message, {"source_timestamp": source_time})
+    receive(message, {"source_timestamp": 101, "publisher_gid": b"other"})
     assert "angles" not in device.samples
     assert not store.snapshot("observer")[0]["ready"]
     # A fresh publication with the identical ROS acquisition stamp is accepted,
@@ -861,6 +1182,7 @@ def identity_rig():
     store = StateStore()
     device = store.add("/hand", None)
     device.description = {"connection_generation": "1"}
+    device.interfaces = {"services": ["get_device_info"]}
     binding = Binding("driver", None)
     binding.identity_client = Client()
     bridge = SimpleNamespace(store=store, bindings={"/hand": binding})
@@ -874,6 +1196,19 @@ def identity_reply(serial="current"):
     return GetDeviceInfo.Response(
         success=True, info=HandDeviceInfo(serial_number=serial)
     )
+
+
+def test_identity_query_stops_when_service_becomes_ambiguous():
+    bridge, binding, device = identity_rig()
+    RosBridge._refresh_identity(bridge, "/hand", binding)
+    pending = binding.identity_future
+    pending.set_running_or_notify_cancel()
+    device.interfaces = {"services": []}
+    RosBridge._refresh_identity(bridge, "/hand", binding)
+    pending.set_result(identity_reply("other"))
+    assert binding.identity_client.calls == [pending]
+    assert binding.identity_client.removed == [pending]
+    assert binding.identity_generation is None and not device.samples
 
 
 def test_identity_request_deadline_releases_pending_request_and_retries(monkeypatch):

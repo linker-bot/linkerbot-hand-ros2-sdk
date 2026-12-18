@@ -4,6 +4,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from linkerbot_hand_gui.polling import RATE_STREAMS, check_channels, query_disabled
 from linkerbot_hand_gui.ros_bridge import RosBridge, remember_rates
 
 
@@ -108,6 +109,173 @@ def test_incomplete_parameter_read_cannot_write_rates(count):
     with pytest.raises(RuntimeError, match="参数数量"):
         RosBridge._apply_polling(bridge, binding, True, True)
     assert calls == [binding.parameters]
+
+
+def _driver(rates):
+    """Record the actual ROS parameter requests without starting a ROS node."""
+    from linkerbot_hand_gui.ros_bridge import Binding
+
+    binding = Binding("test", None)
+    binding.parameters, binding.setter = object(), object()
+    binding.declared_parameters = frozenset((*rates, "command_rate_hz"))
+    writes = []
+
+    def call(_binding, client, request):
+        if client is binding.parameters:
+            assert set(request.names) == set(rates)
+            return SimpleNamespace(
+                values=[
+                    SimpleNamespace(type=3, double_value=rates[k])
+                    for k in request.names
+                ]
+            )
+        assert client is binding.setter
+        patch = {p.name: p.value.double_value for p in request.parameters}
+        writes.append(patch)
+        rates.update(patch)
+        return SimpleNamespace(result=SimpleNamespace(successful=True))
+
+    bridge = SimpleNamespace(_call_parameters=call)
+
+    def apply(angles=None, force=None, **settings):
+        return RosBridge._apply_polling(bridge, binding, angles, force, **settings)
+
+    return apply, writes
+
+
+def test_poll_rate_names_match_driver_when_installed():
+    config = pytest.importorskip("linkerbot_hand_ros.driver_config")
+    assert RATE_STREAMS.keys() == config.POLL_RATE_PARAMETERS.keys()
+
+
+def test_individual_rates_use_one_atomic_patch_and_preserve_other_driver_edits():
+    current = dict.fromkeys(RATE_STREAMS, 0.0)
+    current.update(angles_hz=20.0, force_xyz_hz=12.0, temperature_hz=3.0)
+    apply, writes = _driver(current)
+    result = apply(rates={"current_hz": 4.5, "faults_hz": 8})
+    assert writes == [{"current_hz": 4.5, "faults_hz": 8.0}]
+    assert result["temperature_hz"] == 3 and result["force_xyz_hz"] == 12
+    current["current_hz"] = 7.0
+    apply(False, False)
+    assert current["current_hz"] == 7 and current["force_xyz_hz"] == 0
+    apply(True, True)
+    assert current["force_xyz_hz"] == 12 and current["force_hz"] == 0
+    assert current["angles_hz"] == 20
+    assert all("current_hz" not in patch for patch in writes[1:])
+
+
+def test_rate_patch_validates_live_conflicts_and_legacy_declarations_before_write():
+    apply, writes = _driver({"angles_hz": 20.0, "force_hz": 10.0, "force_fn_hz": 0.0})
+    with pytest.raises(ValueError, match="不能同时"):
+        apply(rates={"force_fn_hz": 8})
+    for key in ("command_rate_hz", "force_xyz_hz", "voltage_limits_hz"):
+        with pytest.raises(ValueError, match="未提供"):
+            apply(rates={key: 4})
+    assert not writes
+    apply(rates={"force_hz": 0, "force_fn_hz": 8})
+    assert writes == [{"force_hz": 0, "force_fn_hz": 8}]
+
+
+def test_shortcuts_for_absent_parameter_groups_are_disabled():
+    apply, _ = _driver({"current_hz": 2.0})
+    result = apply(rates={"current_hz": 4})
+    assert result["angles_resume_hz"] == result["force_resume_hz"] == 0
+
+
+@pytest.mark.parametrize(
+    "model,protocol,independent",
+    [
+        ("L20", "legacy", False),
+        ("L20", "modbus_rtu", True),
+        ("L20Lite", "legacy", True),
+        ("O30", "hop", False),
+    ],
+)
+def test_fn_and_fns_can_share_a_physical_query(model, protocol, independent):
+    description = {"model": model, "protocol": protocol}
+    rates = {"force_hz": 0, "force_fn_hz": 10, "force_fns_hz": 0}
+    assert not query_disabled("force_fn", rates, description)
+    assert query_disabled("force_fns", rates, description) is independent
+    rates.update(force_fn_hz=0, force_fns_hz=10)
+    assert query_disabled("force_fn", rates, description) is independent
+    # Older drivers only declared an aggregate force parameter.
+    assert query_disabled("force_fn", {"force_hz": 0}, description)
+
+
+def test_polling_store_uses_actual_topics_and_marks_only_disabled_streams_stale():
+    from linkerbot_hand_gui.store import RequestError, StateStore
+
+    calls = []
+
+    def submit(angles, force, *, rates):
+        assert angles is force is None
+        calls.append(rates)
+        return rates
+
+    store = StateStore()
+    session = store.open_session()
+    device = store.add("/test", SimpleNamespace(set_polling=submit))
+    device.connection = {
+        "polling_configurable": True,
+        "current_hz": 10,
+        "speeds_hz": 15,
+        "torques_hz": 0,
+    }
+    device.interfaces = {"topics": ["currents", "measured_speeds"]}
+    for name in device.interfaces["topics"]:
+        store.update(device.name, name, {"meta": {"sequence": 1}})
+
+    def change(seq, patch):
+        store.operate(
+            session,
+            {
+                "request_id": seq,
+                "device": device.name,
+                "epoch": device.epoch,
+                "action": "polling",
+                "rates": patch,
+            },
+        )
+
+    invalid = [{}, {"torques_hz": 1}, {"angles_hz": 1}, {"current_hz": True}]
+    for seq, patch in enumerate(invalid, start=1):
+        with pytest.raises(RequestError):
+            change(seq, patch)
+    change(5, {"current_hz": 0})
+    assert calls == [{"current_hz": 0}]
+    state = store.snapshot(session)[0]["streams"]
+    assert state["currents"]["stale"] and state["currents"]["query_disabled"]
+    assert not state["measured_speeds"]["stale"]
+    change(6, {"current_hz": 5})
+    state = store.snapshot(session)[0]["streams"]
+    assert state["currents"]["stale"] and not state["currents"]["query_disabled"]
+    store.update(device.name, "currents", {"meta": {"sequence": 2}})
+    assert not store.snapshot(session)[0]["streams"]["currents"]["stale"]
+    store.invalidate(device)
+    assert not device.samples_before_polling
+
+
+def test_polling_permits_sensor_discovery_and_diagnostic_faults_without_topics():
+    check_channels({"force_hz": 8}, [], {"tactile_state": "undiscovered"}, None)
+    sensors = [{"fields": [{"semantic": "xyz"}]}]
+    check_channels({"force_xyz_hz": 8}, [], {"sensors": sensors}, None)
+    with pytest.raises(ValueError, match="未提供"):
+        check_channels({"force_fns_hz": 8}, [], {"sensors": sensors}, None)
+    description = {"streams": [{"semantic": "faults"}]}
+    check_channels({"faults_hz": 5}, [], description, None)
+    description.update(model="O30", protocol="hop", connection_generation="2")
+    info = SimpleNamespace(
+        identity_generation="1", payload={"protocol_version": "0.0.4"}
+    )
+    for sample in (None, info):
+        with pytest.raises(ValueError, match="0.0.4"):
+            check_channels({"faults_hz": 5}, ["faults"], description, sample)
+    info.identity_generation = "2"
+    check_channels({"faults_hz": 5}, ["faults"], description, info)
+    info.payload["protocol_version"] = "0.0.3"
+    with pytest.raises(ValueError, match="0.0.4"):
+        check_channels({"faults_hz": 5}, ["faults"], description, info)
+    check_channels({"faults_hz": 0}, [], description, info)
 
 
 def test_early_operation_result_is_replayed_once_after_acceptance():

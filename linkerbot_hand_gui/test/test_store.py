@@ -85,6 +85,271 @@ def test_read_does_not_send_and_one_channel_edit_uses_feedback(rig):
     assert client.calls == [[100, 20, 30, 40, 50, 60]]
 
 
+def test_forced_edit_uses_the_whole_target_and_never_falls_back(rig):
+    store, device, client, session, _ = rig
+    forced = []
+
+    def force(target):
+        forced.append(target)
+        if len(forced) > 1:
+            raise RuntimeError("ACK timeout")
+        return SimpleNamespace(client_id=client.client_id, user_sequence=100)
+
+    client.force_set_angles = force
+    with pytest.raises(RequestError, match="不可用"):
+        store.operate(session, request(device, action="force_angle"))
+    device.interfaces = {"services": ["force_set_angles"]}
+    store.operate(session, request(device, 2, value=21))
+    result = store.operate(session, request(device, 3, action="force_angle", index=1))
+    assert result["user_sequence"] == "100"
+    assert forced == [[21, 100, 30, 40, 50, 60]]
+    with pytest.raises(RequestError, match="ACK timeout"):
+        store.operate(session, request(device, 4, action="force_angle", index=2))
+    assert device.owner is None and device.target is None
+    assert len(forced) == 2 and len(client.calls) == 1
+    device.paused = True
+    with pytest.raises(RequestError, match="暂停"):
+        store.operate(session, request(device, 5, action="force_angle"))
+    assert len(forced) == 2
+
+
+def test_manual_service_and_topic_use_their_own_declared_ranges(rig):
+    store, device, client, session, _ = rig
+    bounds = [{"minimum": 1, "maximum": 20, "integer_only": True}]
+    device.interfaces = {
+        "services": ["get_motion_times", "set_motion_times", "force_set_angles"],
+        "writers": {"motion_times": bounds, "speeds": bounds},
+    }
+    device.samples.clear()
+    calls = []
+
+    def invoke(name, values):
+        calls.append((name, values))
+        return {"success": True, "raw": [17]}
+
+    client.request_service = invoke
+    client.is_ready = lambda semantic="angles": semantic == "speeds"
+    client.set_speeds = client.set_angles
+    store.snapshot(session)
+    assert not calls
+    result = store.operate(
+        session, request(device, action="service", name="get_motion_times")
+    )
+    assert result["response"]["raw"] == [17]
+    store.operate(
+        session,
+        request(device, 2, action="service", name="set_motion_times", values=[7]),
+    )
+    store.operate(
+        session, request(device, 3, action="command", name="speeds", values=[4])
+    )
+    for i, (action, name, values) in enumerate(
+        [
+            ("service", "get_unknown", []),
+            ("service", "set_motion_times", [0]),
+            ("command", "speeds", [1, 2]),
+            ("service", "set_motion_times", [True]),
+            ("command", "speeds", [1.5]),
+            ("service", "force_set_angles", [12]),
+            ("service", "set_motion_times", [float("nan")]),
+        ],
+        4,
+    ):
+        with pytest.raises(RequestError):
+            store.operate(
+                session, request(device, i, action=action, name=name, values=values)
+            )
+    assert calls == [("get_motion_times", None), ("set_motion_times", [7])]
+    assert client.calls == [[4]]
+
+
+def test_recover_accepts_new_verified_description_before_response(rig):
+    store, device, client, session, _ = rig
+    store.description(
+        device.name, dict(description(), connection_generation="9", verified=False)
+    )
+    device.interfaces = {"services": ["recover"]}
+    stale_edit = request(device, 2)
+
+    def recover(name, values):
+        assert (name, values) == ("recover", None)
+        store.description(device.name, dict(description(), connection_generation="10"))
+        return {"success": True}
+
+    client.request_service = recover
+    result = store.operate(session, request(device, action="service", name="recover"))
+    assert result["response"]["success"] is True
+    assert not store.snapshot(session)[0]["ready"]  # still waiting for new angles
+    store.update(device.name, "angles", angles(generation=10))
+    with pytest.raises(RequestError, match="连接已变化"):
+        store.operate(session, stale_edit)
+    assert not client.calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unverified",
+        "same_generation",
+        "replacement",
+        "closed_session",
+        "offline",
+        "other_service",
+    ],
+)
+def test_new_description_does_not_validate_an_unrelated_service_reply(rig, change):
+    store, device, client, session, _ = rig
+    name = "get_device_info" if change == "other_service" else "recover"
+    device.interfaces = {"services": [name]}
+    calls = []
+
+    def respond(operation, values):
+        calls.append(operation)
+        updated = dict(description(), connection_generation="2")
+        if change == "unverified":
+            updated["verified"] = False
+        if change == "same_generation":
+            updated.update(connection_generation="1", side="right")
+        store.description(device.name, updated)
+        if change == "replacement":
+            store.remove(device.name)
+            store.add(device.name, Client())
+            store.description(device.name, updated)
+        elif change == "closed_session":
+            store.close_session(session)
+        elif change == "offline":
+            device.present = False
+        return {"success": True}
+
+    client.request_service = respond
+    with pytest.raises(RequestError, match="操作期间设备连接发生变化"):
+        store.operate(session, request(device, action="service", name=name))
+    assert calls == [name]
+
+
+def test_can_read_without_serial_and_verified_write_releases_target(rig):
+    store, device, client, session, _ = rig
+    device.description["protocol"] = "hop"
+    device.interfaces = {"services": ["can_configuration"]}
+    calls = []
+
+    def configure(*args):
+        calls.append(args)
+        return {"mode": "can_fd", "brs": args[2], "saved": args[3]}
+
+    client.configure_can = configure
+    read = request(device, action="can_configuration", operation="read")
+    assert store.operate(session, read)["can"]["mode"] == "can_fd"
+    store.static_identity(device.name, {"serial_number": "0009"}, generation="1")
+    store.operate(session, request(device, 2))
+    write = request(
+        device,
+        3,
+        action="can_configuration",
+        operation="brs",
+        serial_number="0009",
+        brs=True,
+        save=True,
+    )
+    assert store.operate(session, write)["can"]["saved"] is True
+    assert calls == [("read", "", False, False, ""), ("brs", "", True, True, "0009")]
+    assert device.owner is None and device.target is None
+
+
+@pytest.fixture
+def can_rig(rig):
+    store, device, client, session, _ = rig
+    device.description["protocol"] = "hop"
+    device.interfaces = {"services": ["can_configuration"]}
+    store.static_identity(device.name, {"serial_number": "0009"}, generation="1")
+    client.configure_can = lambda *_: pytest.fail("rejected CAN request reached driver")
+    return store, device, client, session
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"operation": "mode"},
+        {"operation": "mode", "mode": ""},
+        {"operation": "mode", "mode": "fd"},
+        {"operation": "brs"},
+        {"operation": "brs", "brs": 1},
+        {"operation": "save", "serial_number": ""},
+        {"operation": "save", "serial_number": "0031"},
+        {"operation": "read", "generation": "0"},
+    ],
+)
+def test_invalid_can_inputs_never_reach_driver(can_rig, fields):
+    store, device, _, session = can_rig
+    edit = request(device, action="can_configuration", serial_number="0009")
+    with pytest.raises(RequestError):
+        store.operate(session, {**edit, **fields})
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "no_service",
+        "no_identity",
+        "old_identity",
+        "unverified",
+        "other_owner",
+        "echo",
+    ],
+)
+def test_can_configuration_checks_current_device_and_ownership(can_rig, invalid):
+    store, device, _, session = can_rig
+    edit = request(
+        device, action="can_configuration", operation="save", serial_number="0009"
+    )
+    if invalid == "no_service":
+        device.interfaces.clear()
+        edit["operation"] = "read"
+    elif invalid == "no_identity":
+        device.samples.pop("device_info")
+    elif invalid == "old_identity":
+        device.samples["device_info"].identity_generation = "0"
+    elif invalid == "unverified":
+        device.description["verified"] = False
+    elif invalid == "other_owner":
+        store.operate(store.open_session(), request(device))
+    elif invalid == "echo":
+        device.connection["angle_echo_test"] = True
+    with pytest.raises(RequestError):
+        store.operate(session, edit)
+
+
+@pytest.mark.parametrize(
+    "change", ["replacement", "closed_session", "offline", "reconnected"]
+)
+def test_can_configuration_rejects_stale_success(can_rig, change):
+    store, device, client, session = can_rig
+    calls = []
+
+    def configure(*args):
+        calls.append(args)
+        if change == "replacement":
+            store.remove(device.name)
+            store.add(device.name, Client())
+        elif change == "closed_session":
+            store.close_session(session)
+        elif change == "offline":
+            device.present = False
+        else:
+            store.description(
+                device.name, dict(device.description, connection_generation="2")
+            )
+        return {"saved": True}
+
+    client.configure_can = configure
+    edit = request(
+        device, action="can_configuration", operation="save", serial_number="0009"
+    )
+    with pytest.raises(RequestError, match="操作期间设备连接发生变化"):
+        store.operate(session, edit)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(
     "value", [float("nan"), float("inf"), -1, 256, 1.1, True, "4", None]
 )

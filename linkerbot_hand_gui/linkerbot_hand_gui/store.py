@@ -16,11 +16,37 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .polling import (
+    RATE_STREAMS,
+    check_channels,
+    check_force_rates,
+    checked_rates,
+    mark_resumed_samples,
+    query_disabled,
+)
+
 HISTORY_SIZE = 240
 MAX_DEVICES = 32
 MAX_SESSIONS = 16
 LEASE_S = 3.0
 FEEDBACK_MAX_AGE_S = 2.0
+RAW_COMMANDS = ("speeds", "current_limits", "torques_limits", "torques")
+
+
+def _validated_raw(values, ranges):
+    if not ranges or not isinstance(values, list) or len(values) != len(ranges):
+        raise RequestError("原值数量与设备声明的通道数不一致")
+    raw = []
+    for index, (value, bounds) in enumerate(zip(values, ranges, strict=True), 1):
+        if (
+            type(value) not in (int, float)
+            or not bounds["minimum"] <= value <= bounds["maximum"]
+            or not math.isfinite(value)
+            or (bounds["integer_only"] and not float(value).is_integer())
+        ):
+            raise RequestError(f"第 {index} 个通道的原值无效或超出设备范围")
+        raw.append(float(value))
+    return raw
 
 
 class CommandClient(Protocol):
@@ -30,9 +56,15 @@ class CommandClient(Protocol):
 
     def set_angles(self, values): ...
 
+    def force_set_angles(self, values): ...
+
+    def request_service(self, name: str, values=None) -> dict: ...
+
     def operate(self, action: str): ...
 
-    def set_polling(self, angles_enabled: bool, force_enabled: bool) -> dict: ...
+    def set_polling(
+        self, angles_enabled: bool | None, force_enabled: bool | None, **rates
+    ) -> dict: ...
 
 
 class RequestError(ValueError):
@@ -55,6 +87,7 @@ class Device:
     generation: str | None = None
     identity_generation: str | None = None
     description: dict | None = None
+    interfaces: dict = field(default_factory=dict)
     connection: dict = field(default_factory=dict)
     diagnostics: dict = field(default_factory=dict)
     faults: dict = field(default_factory=dict)
@@ -69,6 +102,7 @@ class Device:
     present: bool = True
     last_publication: str | None = None
     angles_before_polling: Sample | None = None
+    samples_before_polling: dict[str, Sample] = field(default_factory=dict)
     control_lock: object = field(default_factory=threading.Lock)
 
 
@@ -128,10 +162,13 @@ class StateStore:
         info = device.samples.get("device_info") if preserve_identity else None
         device.epoch = secrets.token_hex(12)
         device.samples.clear()
+        device.angles_before_polling = None
+        device.samples_before_polling.clear()
         if info is not None:
             device.samples["device_info"] = info
         device.history.clear()
         device.statuses.clear()
+        device.interfaces = {}
         device.faults.clear()
         device.generation = None
         device.last_publication = None
@@ -342,36 +379,28 @@ class StateStore:
                 if name == "device_info":
                     continue
                 age = self._age(sample)
-                policy = policies.get(name, policies.get("force", {}))
+                semantic = "angles" if name == "joint_states" else name
+                policy = policies.get(semantic, {})
+                if not policy and name.startswith(("force_", "tactile")):
+                    policy = policies.get("force", {})
                 limit = policy.get("stale_after_s", FEEDBACK_MAX_AGE_S)
                 if not isinstance(limit, (int, float)) or limit <= 0:
                     limit = FEEDBACK_MAX_AGE_S
-                query_disabled = (
-                    device.connection.get("angles_hz") == 0
-                    if name == "angles"
-                    else device.connection.get("force_hz") == 0
-                    and not any(
-                        isinstance(value, (int, float)) and value > 0
-                        for key, value in device.connection.items()
-                        if key.startswith("force_")
-                        and key.endswith("_hz")
-                        and key != "force_resume_hz"
-                    )
-                    if name in ("force", "tactile", "tactile_sensors")
-                    or name.startswith("force_")
-                    else False
+                disabled = query_disabled(
+                    name, device.connection, device.description or {}
                 )
+                polled = semantic in RATE_STREAMS.values() or name.startswith("tactile")
                 streams[name] = {
-                    "query_disabled": query_disabled,
+                    "query_disabled": disabled,
                     "data": sample.payload,
                     "age_s": age if math.isfinite(age) else None,
                     "stale": bool(
-                        query_disabled
+                        disabled
                         or (
-                            name == "angles"
-                            and device.connection.get("polling_uncertain", False)
+                            polled and device.connection.get("polling_uncertain", False)
                         )
                         or (name == "angles" and sample is device.angles_before_polling)
+                        or sample is device.samples_before_polling.get(name)
                         or age > limit
                     ),
                 }
@@ -391,6 +420,7 @@ class StateStore:
             "epoch": device.epoch,
             "generation": device.generation,
             "description": device.description,
+            "interfaces": device.interfaces or None,
             "device_info": identity,
             "connection": device.connection,
             "faults": {
@@ -464,7 +494,13 @@ class StateStore:
 
     def _polling_operation(self, device, session, request):
         angles, force = request.get("angles_enabled"), request.get("force_enabled")
-        if type(angles) is not bool or type(force) is not bool:
+        partial = "rates" in request
+        if partial and any(
+            k in request
+            for k in ("angles_enabled", "force_enabled", "angles_hz", "force_hz")
+        ):
+            raise RequestError("查询频率不能同时使用独立参数和快捷开关")
+        if not partial and (type(angles) is not bool or type(force) is not bool):
             raise RequestError("查询开关必须是布尔值")
         with self.lock:
             if device.connection.get("angle_echo_test"):
@@ -482,21 +518,27 @@ class StateStore:
             if device.owner not in (None, session):
                 raise RequestError("另一浏览器正在控制该设备")
             epoch = device.epoch
-        rates = {}
-        for key in ("angles_hz", "force_hz"):
-            if key in request:
-                value = request[key]
-                if type(value) not in (int, float):
-                    raise RequestError("查询频率须为有限非负数，0 表示关闭")
-                try:
-                    rate = float(value)
-                except OverflowError as error:
-                    raise RequestError("查询频率须为有限非负数，0 表示关闭") from error
-                if not math.isfinite(rate) or rate < 0:
-                    raise RequestError("查询频率须为有限非负数，0 表示关闭")
-                rates[key] = rate
-                if (value > 0) != (angles if key == "angles_hz" else force):
-                    raise RequestError("查询开关与频率不一致；0 表示关闭")
+            try:
+                if partial:
+                    updates = checked_rates(request["rates"], device.connection)
+                    check_force_rates(updates)
+                    check_channels(
+                        updates,
+                        device.interfaces.get("topics"),
+                        device.description or {},
+                        device.samples.get("device_info"),
+                    )
+                    rates = {"rates": updates}
+                else:
+                    explicit = {
+                        k: request[k] for k in ("angles_hz", "force_hz") if k in request
+                    }
+                    rates = checked_rates(explicit, RATE_STREAMS) if explicit else {}
+                    for key, rate in rates.items():
+                        if (rate > 0) != (angles if key == "angles_hz" else force):
+                            raise RequestError("查询开关与频率不一致；0 表示关闭")
+            except ValueError as error:
+                raise RequestError(str(error)) from error
         try:
             values = device.client.set_polling(angles, force, **rates)
         except (RuntimeError, ValueError) as error:
@@ -510,12 +552,15 @@ class StateStore:
         with self.lock:
             if self.devices.get(device.name) is not device or device.epoch != epoch:
                 raise RequestError("查询设置期间连接变化，请核对状态；不自动重试")
-            device.angles_before_polling = device.samples.get("angles")
-            device.connection = {
+            if not partial or "angles_hz" in updates:
+                device.angles_before_polling = device.samples.get("angles")
+            connection = {
                 **device.connection,
                 **values,
                 "polling_uncertain": False,
             }
+            mark_resumed_samples(device, connection)
+            device.connection = connection
             device.epoch = secrets.token_hex(12)
             self._release(device)
         return {"action": "polling", **values}
@@ -596,6 +641,89 @@ class StateStore:
             "user_sequence": str(result.user_sequence),
         }
 
+    def _interface_operation(self, device, session, request):
+        """Explicit ROS requests only. Never derive a service path from the browser."""
+        name = request.get("name")
+        if not isinstance(name, str):
+            raise RequestError("缺少接口名称")
+        topic = request["action"] == "command"
+        setter = name.startswith("set_")
+        values = None
+        with self.lock:
+            epoch = device.epoch
+            generation = (device.description or {}).get("connection_generation")
+            if (
+                session not in self.sessions
+                or self.devices.get(device.name) is not device
+                or not device.present
+                or request.get("epoch") != epoch
+                or request.get("generation") != device.generation
+            ):
+                raise RequestError("设备连接或会话已变化")
+            if device.connection.get("angle_echo_test"):
+                raise RequestError("请先关闭当前角度收发测试")
+            if device.owner and self.clock() >= device.lease_until:
+                self._release(device)
+            if device.owner not in (None, session):
+                raise RequestError("另一浏览器正在控制该设备")
+            if topic:
+                if name not in RAW_COMMANDS or device.paused:
+                    raise RequestError("不支持该命令或已暂停发送")
+            elif name not in device.interfaces.get("services", ()) or not (
+                name.startswith(("get_", "set_"))
+                or name in ("calibrate", "save_parameters", "recover", "clear_faults")
+            ):
+                raise RequestError("当前设备不支持该服务")
+            if topic or setter:
+                ranges = device.interfaces.get("writers", {}).get(
+                    name.removeprefix("set_")
+                )
+                values = _validated_raw(request.get("values"), ranges)
+            elif "values" in request:
+                raise RequestError("该服务不接收原值")
+            if not name.startswith("get_"):
+                if name != "recover" and not (device.description or {}).get("verified"):
+                    raise RequestError("设备身份尚未确认")
+                self._release(device)
+        try:
+            if topic:
+                if not device.client.is_ready(name):
+                    raise RequestError("命令话题尚未就绪")
+                publication = getattr(device.client, f"set_{name}")(values)
+                result = {
+                    "client_id": str(publication.client_id),
+                    "user_sequence": str(publication.user_sequence),
+                }
+            else:
+                result = device.client.request_service(name, values)
+                if result.get("success") is False or result.get("accepted") is False:
+                    raise RequestError(
+                        result.get("message")
+                        or result.get("error_code")
+                        or "驱动拒绝请求"
+                    )
+        except (RuntimeError, ValueError) as error:
+            raise RequestError(str(error)) from error
+        with self.lock:
+            # A successful recover establishes a new verified connection.
+            # Its description can precede the service response on another topic.
+            current = device.description or {}
+            recovered = (
+                name == "recover"
+                and result.get("success") is True
+                and current.get("verified")
+                and generation is not None
+                and int(current.get("connection_generation", 0)) > int(generation)
+            )
+            if (
+                self.devices.get(device.name) is not device
+                or not device.present
+                or (device.epoch != epoch and not recovered)
+                or session not in self.sessions
+            ):
+                raise RequestError("操作期间设备连接发生变化，请核对结果；不自动重试")
+        return {"action": request["action"], "response": result}
+
     def operate(self, session: str, request: dict[str, Any]) -> dict:
         """Publish at most once for an explicit edit; reject stale/replayed edits."""
         with self.lock:
@@ -614,6 +742,8 @@ class StateStore:
             if not device.control_lock.acquire(blocking=False):
                 raise RequestError("设备执行通道忙，请等待上次操作完成")
         try:
+            if request.get("action") in ("service", "command"):
+                return self._interface_operation(device, session, request)
             if request.get("action") == "can_configuration":
                 if device.connection.get("angle_echo_test"):
                     raise RequestError("请先关闭当前角度收发测试")
@@ -630,21 +760,56 @@ class StateStore:
                     or type(save) is not bool
                     or not isinstance(serial, str)
                     or mode not in ("", "can", "can_fd")
+                    or (operation == "mode" and not mode)
+                    or (operation == "brs" and "brs" not in request)
                 ):
                     raise RequestError("无效的通信配置")
                 with self.lock:
+                    if (
+                        self.devices.get(device.name) is not device
+                        or device.epoch != request.get("epoch")
+                        or device.generation != request.get("generation")
+                        or session not in self.sessions
+                        or "can_configuration"
+                        not in device.interfaces.get("services", ())
+                    ):
+                        raise RequestError("设备连接已变化或不支持 CAN 配置")
                     if not device.present or (
                         operation != "read"
                         and device.owner not in (None, session)
                         and self.clock() < device.lease_until
                     ):
                         raise RequestError("设备离线或被其他会话占用")
-                return {
-                    "action": "can_configuration",
-                    "can": device.client.configure_can(
+                    if operation != "read":
+                        info = device.samples.get("device_info")
+                        description = device.description or {}
+                        if (
+                            not description.get("verified")
+                            or not serial
+                            or info is None
+                            or info.identity_generation
+                            != description.get("connection_generation")
+                            or info.payload.get("serial_number") != serial
+                        ):
+                            raise RequestError("设备身份或序列号不匹配，请刷新设备信息")
+                        self._release(device)
+                try:
+                    result = device.client.configure_can(
                         operation, mode, brs, save, serial
-                    ),
-                }
+                    )
+                except RuntimeError as error:
+                    raise RequestError(str(error)) from error
+                with self.lock:
+                    if (
+                        self.devices.get(device.name) is not device
+                        or not device.present
+                        or device.epoch != request.get("epoch")
+                        or session not in self.sessions
+                    ):
+                        raise RequestError(
+                            "操作期间设备连接发生变化，请核对结果；不自动重试"
+                        )
+                return {"action": "can_configuration", "can": result}
             if request.get("action") in ("enable", "disable"):
                 if device.connection.get("angle_echo_test"):
                     raise RequestError("请先关闭当前角度收发测试")
@@ -657,7 +822,7 @@ class StateStore:
             try:
                 backend_ready = (
                     device.client.is_ready()
-                    if request.get("action") == "angle"
+                    if request.get("action") in ("angle", "force_angle")
                     else False
                 )
             except RuntimeError as error:
@@ -673,6 +838,7 @@ class StateStore:
                 if device.connection.get("angle_echo_test") and action in (
                     "pause",
                     "angle",
+                    "force_angle",
                     "resume",
                 ):
                     raise RequestError("请先关闭当前角度收发测试")
@@ -694,8 +860,13 @@ class StateStore:
                     device.epoch = secrets.token_hex(12)
                     self._release(device)
                     return {"action": action}
-                if action != "angle":
+                if action not in ("angle", "force_angle"):
                     raise RequestError("不支持的操作")
+                if (
+                    action == "force_angle"
+                    and "force_set_angles" not in device.interfaces.get("services", ())
+                ):
+                    raise RequestError("当前设备的强制角度服务不可用")
                 if device.paused or not self._ready(device, backend_ready):
                     raise RequestError("发送已暂停，或尚无有效的设备角度反馈")
                 if request.get("generation") != device.generation:
@@ -704,7 +875,9 @@ class StateStore:
                 joints = device.description["joints"]
                 if type(index) is not int or not 0 <= index < len(joints):
                     raise RequestError("控制通道无效")
-                if type(value) not in (int, float) or not math.isfinite(value):
+                if type(value) not in (int, float) or (
+                    type(value) is float and not math.isfinite(value)
+                ):
                     raise RequestError("目标必须是有限数值")
                 raw_range = joints[index]["raw_angle_range"]
                 if not raw_range["minimum"] <= value <= raw_range["maximum"]:
@@ -718,7 +891,11 @@ class StateStore:
                 target[index] = float(value)
                 epoch = device.epoch
             try:
-                publication = device.client.set_angles(target)
+                publication = (
+                    device.client.force_set_angles(target)
+                    if action == "force_angle"
+                    else device.client.set_angles(target)
+                )
             except (RuntimeError, ValueError) as error:
                 with self.lock:
                     if device.epoch == epoch:
