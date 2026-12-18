@@ -33,7 +33,9 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 
 删除重复的 tactile、tactile_sensors、normal_force_resultant 和 state/force 话题及六个对应消息类型；迁移到 force_fn、force_fns 或对应语义字段。独立字段更新不会给旧矩阵盖新时间，FnS 不从 Fn 求和伪造。详见[触觉数据](force.md)。
 
-故障仅通过标准 `/diagnostics` 的 `<驱动全名>: faults` 状态发布 SDK 解码结果，保留故障代码及中文含义；没有样本或过期为 STALE，未知故障不能当成正常。删除旧 faults/fault_statuses 自定义状态话题与消息。采集仍由 faults_hz 控制，diagnostic_rate_hz 控制诊断发布。诊断独立读取 SDK 最新缓存，不产生设备查询；`publish_rate_hz=0` 暂停状态发布时，故障诊断仍继续更新。
+O30 HOP 0.0.4 的 `~/state/faults` 使用 `HandFaultState`：`header.stamp` 保留采集时间，`joints[]` 中每个 `HandJointFault` 含 `joint_name`、故障标识 `codes[]` 和SDK 提供的对应解释 `descriptions[]`，不发布原始字节。正常关节仍占一个位置，两个列表为空。使用 best-effort、深度 1，同一采样只发布一次。
+
+标准 `/diagnostics` 的 `<驱动全名>: faults` 继续提供摘要；没有样本或过期为 STALE，未知故障不能当成正常。采集由 `faults_hz` 控制，`diagnostic_rate_hz` 控制诊断发布。两种输出共享缓存，不额外查询设备；`publish_rate_hz=0` 暂停状态发布时，故障诊断仍继续更新。
 
 ## 命令摘要
 

@@ -9,13 +9,20 @@ from types import SimpleNamespace
 import pytest
 import rclpy
 from fakes_v1 import DeviceBuilder
-from linkerbot_hand import CommandSemantic, ErrorCode, LifecycleError, TimeoutError
+from linkerbot_hand import (
+    CommandSemantic,
+    ErrorCode,
+    HandDevice,
+    LifecycleError,
+    TimeoutError,
+)
 from linkerbot_hand_ros.admin_worker import AdminWorker
 from linkerbot_hand_ros.command_router import DiscreteOperation
 from linkerbot_hand_ros.node import LinkerbotHandNode
 from rclpy.parameter import Parameter
 
 from linkerbot_hand_msgs.srv import (
+    ForceSetAngles,
     GetDeviceInfo,
     Recover,
     SetRawValues,
@@ -24,13 +31,21 @@ from linkerbot_hand_msgs.srv import (
 
 
 @pytest.fixture
-def active_node():
+def active_node(request):
     rclpy.init()
     builder = DeviceBuilder()
     node = LinkerbotHandNode(device_factory=builder)
-    node.trigger_configure()
-    node.trigger_activate()
     try:
+        if hasattr(request, "param"):
+            result = node.set_parameters_atomically(
+                [
+                    Parameter("model", value=request.param),
+                    Parameter("side", value="right"),
+                ]
+            )
+            assert result.successful, result.reason
+        node.trigger_configure()
+        node.trigger_activate()
         yield node, builder
     finally:
         node.destroy_node()
@@ -94,6 +109,9 @@ def test_recover_service_preserves_stable_error_fields(active_node):
 
 def test_discrete_service_returns_at_sdk_acceptance(active_node):
     node, builder = active_node
+    assert node.resolve_service_name("~/force_set_angles") not in {
+        name for name, _ in node.get_service_names_and_types()
+    }
     response = node._interfaces.management._submit_discrete(
         DiscreteOperation.CLEAR_FAULTS,
         SubmitCommand.Request(),
@@ -103,6 +121,76 @@ def test_discrete_service_returns_at_sdk_acceptance(active_node):
     assert response.accepted
     assert response.command_id > 0
     assert builder.latest_runtime.operations == ["clear_faults"]
+
+
+@pytest.mark.parametrize("active_node", ["o30"], indirect=True)
+def test_o30_fault_services_validate_before_submitting_and_track_one_handle(
+    active_node, monkeypatch
+):
+    node, builder = active_node
+    services = {name for name, _ in node.get_service_names_and_types()}
+    supported = hasattr(HandDevice, "force_set_angles")
+    for name in ("clear_faults", "force_set_angles"):
+        assert (node.resolve_service_name(f"~/{name}") in services) == supported
+    if not supported:  # Previous SDK lacks both O30 operations.
+        return
+
+    management = node._interfaces.management
+    runtime = builder.latest_runtime
+    node._interfaces._status_worker.stop(1.0)
+
+    def submit(representation, value, sequence):
+        return management._force_set_angles(
+            ForceSetAngles.Request(
+                user_sequence=sequence,
+                representation=representation,
+                values=[value] * 20,
+            ),
+            ForceSetAngles.Response(),
+        )
+
+    raw = ForceSetAngles.Request.REPRESENTATION_RAW
+    percent = ForceSetAngles.Request.REPRESENTATION_PERCENT
+    for mode, value in ((0, 20.0), (raw, 1.5), (percent, 101.0)):
+        response = submit(mode, value, 1)
+        assert not response.accepted
+        assert response.error_code == ErrorCode.VALIDATION.value
+    assert not runtime.operations
+
+    clear = management._submit_discrete(
+        DiscreteOperation.CLEAR_FAULTS,
+        SubmitCommand.Request(),
+        SubmitCommand.Response(),
+    )
+    target = submit(raw, 130.0, 2)
+    mapped = submit(percent, 0.0, 3)
+    assert clear.accepted and target.accepted and mapped.accepted
+    assert runtime.operations == [
+        "clear_faults",
+        "force_set_angles",
+        "force_set_angles",
+    ]
+    assert not runtime.submissions
+    assert runtime.operation_values[1] == (130,) * 20
+    assert all(type(v) is int for v in runtime.operation_values[1])
+    assert runtime.operation_values[2] == tuple(
+        joint.percent_mapping.raw_at_zero for joint in runtime.capabilities.joints
+    )
+    messages = []
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            node._interfaces.commands,
+            "_status_publisher",
+            SimpleNamespace(publish=messages.append),
+        )
+        node._publish_command_status()
+    statuses = [status for batch in messages for status in batch.statuses]
+    assert [(s.command_id, s.user_sequence) for s in statuses] == [
+        (clear.command_id, 0),
+        (target.command_id, 2),
+        (mapped.command_id, 3),
+    ]
+    assert all(s.client_id == 0 and s.stage == s.STAGE_ACKNOWLEDGED for s in statuses)
 
 
 def test_o6_save_parameters_service_tracks_acknowledged_operation(monkeypatch):

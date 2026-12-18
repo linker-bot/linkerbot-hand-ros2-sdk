@@ -28,6 +28,7 @@ from linkerbot_hand.capabilities.types import DeviceCapabilities
 from rclpy.callback_groups import CallbackGroup, MutuallyExclusiveCallbackGroup
 from rclpy.lifecycle import LifecycleNode
 
+from linkerbot_hand_msgs import srv as ros_services
 from linkerbot_hand_msgs.msg import HandRawCommand
 from linkerbot_hand_msgs.srv import (
     GetDeviceInfo,
@@ -45,6 +46,7 @@ from .command_router import (
     DiscreteOperation,
     RoutedCommand,
     route_discrete_operation,
+    route_force_set_angles,
     route_raw_command,
 )
 from .conversion import (
@@ -216,6 +218,15 @@ class ManagementInterface:
                 lambda request, response, value=semantic: self._get_raw_values(
                     value, request, response
                 ),
+            )
+        if getattr(operations, "force_set_angles", False) and hasattr(
+            ros_services, "ForceSetAngles"
+        ):
+            self._add_service(
+                ros_services.ForceSetAngles,
+                "~/force_set_angles",
+                self._force_set_angles,
+                callback_group=self._node.default_callback_group,
             )
         for operation in DiscreteOperation:
             if not getattr(operations, operation.value):
@@ -419,27 +430,24 @@ class ManagementInterface:
         request: SetRawValues.Request,
         response: SetRawValues.Response,
     ) -> SetRawValues.Response:
-        driver_received_at = time.monotonic()
-        with self._gate.admit() as admitted:
-            if not self._require_ready(admitted, response, accepted_field=True):
-                return response
-            try:
-                routed = route_raw_command(
-                    self._device(),
-                    _CONFIG_SETTERS[name],
-                    HandRawCommand(
-                        user_sequence=request.user_sequence,
-                        raw=request.raw,
-                    ),
-                    require_client_id=False,
-                )
-                self._track(routed, driver_received_at)
-                response.accepted = True
-                response.command_id = routed.handle.command_id
-                response.message = "command accepted; delivery is asynchronous"
-            except Exception as error:
-                _set_failure(response, error, accepted_field=True)
-            return response
+        return self._submit_command(
+            lambda: route_raw_command(
+                self._device(),
+                _CONFIG_SETTERS[name],
+                HandRawCommand(user_sequence=request.user_sequence, raw=request.raw),
+                require_client_id=False,
+            ),
+            response,
+        )
+
+    def _force_set_angles(
+        self,
+        request: ros_services.ForceSetAngles.Request,
+        response: ros_services.ForceSetAngles.Response,
+    ) -> ros_services.ForceSetAngles.Response:
+        return self._submit_command(
+            lambda: route_force_set_angles(self._device(), request), response
+        )
 
     def _submit_discrete(
         self,
@@ -447,12 +455,19 @@ class ManagementInterface:
         _request: SubmitCommand.Request,
         response: SubmitCommand.Response,
     ) -> SubmitCommand.Response:
+        return self._submit_command(
+            lambda: route_discrete_operation(self._device(), operation), response
+        )
+
+    def _submit_command(
+        self, submit: Callable[[], RoutedCommand], response: Any
+    ) -> Any:
         driver_received_at = time.monotonic()
         with self._gate.admit() as admitted:
             if not self._require_ready(admitted, response, accepted_field=True):
                 return response
             try:
-                routed = route_discrete_operation(self._device(), operation)
+                routed = submit()
                 self._track(routed, driver_received_at)
                 response.accepted = True
                 response.command_id = routed.handle.command_id

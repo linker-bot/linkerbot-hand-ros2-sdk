@@ -96,10 +96,8 @@ def test_destroy_releases_every_owned_publisher_once(model):
     )
     node = Node()
     publisher = SnapshotPublisher(node, caps).create()
-    assert (
-        "~/state/faults" not in node.publishers
-        and "~/state/fault_statuses" not in node.publishers
-    )
+    assert ("~/state/faults" in node.publishers) == (model == "O30")
+    assert "~/state/fault_statuses" not in node.publishers
     publisher.destroy()
     publisher.destroy()
     assert len(node.destroyed) == len(node.publishers) == len(set(node.destroyed))
@@ -322,6 +320,59 @@ def test_joint_state_rejects_old_clock_samples_and_query_only_command_feedback()
     )
     assert publish(publisher, view, clock_revision=1) == 2
     assert len(node.publishers["~/joint_states"].messages) == 2
+
+
+def test_o30_fault_topic_preserves_joint_order_and_multiple_decoded_causes():
+    from linkerbot_hand.api import _readings as native
+    from rclpy.serialization import deserialize_message, serialize_message
+    from sample_data import native_meta
+
+    from linkerbot_hand_msgs.msg import HandFaultState
+
+    caps = get_declared_capabilities("O30", side="right")
+    node = Node()
+    publisher = SnapshotPublisher(node, caps).create()
+    messages = node.publishers["~/state/faults"].messages
+    old = replace(
+        caps, identity=replace(caps.identity, verified=True, protocol_version="0.0.3")
+    )
+    caps = replace(
+        caps, identity=replace(caps.identity, verified=True, protocol_version="0.0.4")
+    )
+    raw = (0,) * 11 + (3, 0x10) + (0,) * 7
+    faults = native.FaultSample(
+        raw, native_meta(), statuses=tuple(native.JointFaultStatus(v) for v in raw)
+    )
+    view = snapshot(caps, faults=faults)
+    publish(publisher, snapshot(caps))
+    publish(publisher, view, capabilities=old)
+    assert not messages
+    publish(publisher, view, capabilities=caps)
+    publish(publisher, view)
+    publish(publisher, view, clock_revision=1)
+    assert len(messages) == 1
+    msg = deserialize_message(serialize_message(messages[0]), HandFaultState)
+    assert (msg.header.stamp.sec, msg.header.stamp.nanosec) == (1, 123)
+    assert tuple(joint.joint_name for joint in msg.joints) == caps.joint_names
+    assert not msg.joints[0].codes and not msg.joints[0].descriptions
+    index = msg.joints[11]
+    assert index.joint_name == "index_root2"
+    # Match each code to the SDK's single-bit explanation in its own language.
+    assert dict(zip(index.codes, index.descriptions, strict=True)) == {
+        "hand_layer_stall": native.JointFaultStatus(0x01).descriptions[0],
+        "actuator_layer_stall": native.JointFaultStatus(0x02).descriptions[0],
+    }
+    assert list(msg.joints[12].codes) == ["unknown_fault"]
+    assert not hasattr(index, "raw")
+    clear = native.FaultSample(
+        (0,) * 20, native_meta(2), statuses=(native.JointFaultStatus(0),) * 20
+    )
+    publish(publisher, snapshot(caps, faults=clear), clock_revision=1)
+    assert len(messages) == 2
+    assert len(messages[1].joints) == 20 and not any(
+        j.codes for j in messages[1].joints
+    )
+    publisher.destroy()
 
 
 def test_clock_change_marks_cached_fault_diagnostics_stale_until_new_acquisition():

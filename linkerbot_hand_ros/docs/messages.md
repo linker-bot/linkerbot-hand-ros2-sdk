@@ -28,7 +28,9 @@ All `state/force_*` topics use `HandForceField`: `header, rows, cols, units, lay
 
 The duplicate tactile/tactile_sensors/normal_force_resultant/state/force outputs and their six custom message types are removed. Subscribe to force_fn/force_fns or the corresponding named field. Static sensor type, occupancy and supported fields come from get_sensor_info; Web uses the same source. Independent scalar updates retain old matrix timestamps. FnS is never manufactured by summing Fn. See [tactile data](force.md).
 
-Decoded faults use standard `/diagnostics`, named `<driver full name>: faults`. Missing or stale acquisitions produce STALE; unknown faults remain faults. The old faults/fault_statuses custom topics and message types are removed. faults_hz controls acquisition; diagnostic_rate_hz controls publication. Diagnostics read the latest SDK cache without device I/O, independently of state publication; `publish_rate_hz=0` does not pause fault diagnostics.
+O30 HOP 0.0.4 publishes `HandFaultState` on `~/state/faults` (best effort, depth 1, once per acquisition). The header carries the acquisition time. Each `HandJointFault` in `joints[]` contains `joint_name`, decoded `codes[]` and corresponding SDK `descriptions[]`, without raw bytes. Both lists are empty for a joint reporting no faults.
+
+Standard `/diagnostics` retains the `<driver full name>: faults` summary. Missing or stale acquisitions produce STALE; unknown faults remain faults. Both outputs share the SDK cache without extra device I/O. `faults_hz` controls acquisition and `diagnostic_rate_hz` controls diagnostics. Setting `publish_rate_hz=0` pauses state publication but not diagnostics.
 
 ## Command summaries
 

@@ -17,6 +17,7 @@ from linkerbot_hand_msgs.msg import (
     SensorInfo,
 )
 from linkerbot_hand_msgs.srv import (
+    ForceSetAngles,
     GetRawValues,
     GetStallProtection,
     Recover,
@@ -88,6 +89,19 @@ def test_admin_services_return_structured_acceptance_and_errors():
     assert submit.accepted and submit.command_id == 5
     assert set_values.user_sequence == 9
     assert recover.error_code == "timeout"
+
+
+def test_force_set_angles_roundtrips_joint_representation_and_correlation():
+    request = ForceSetAngles.Request(
+        user_sequence=15,
+        representation=ForceSetAngles.Request.REPRESENTATION_RAW,
+        values=[float(i) for i in range(20)],
+    )
+    assert request.representation == HandJointCommand.REPRESENTATION_RAW
+    assert request.REPRESENTATION_PERCENT == HandJointCommand.REPRESENTATION_PERCENT
+    response = ForceSetAngles.Response(accepted=True, command_id=18)
+    for message in (request, response):
+        assert deserialize_message(serialize_message(message), type(message)) == message
 
 
 def test_read_services_roundtrip_headers_and_raw_arrays_without_metadata():

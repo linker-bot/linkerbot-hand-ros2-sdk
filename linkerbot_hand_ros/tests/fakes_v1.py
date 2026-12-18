@@ -97,6 +97,7 @@ class FakeRuntime:
         self.polling_plans: list[PollingPlan] = []
         self.submissions: list[tuple[CommandSemantic, tuple[int | float, ...]]] = []
         self.operations: list[str] = []
+        self.operation_values: list[tuple[int | float, ...]] = []
         self.recover_count = 0
         self.read_count = 0
         self.snapshot_get_count = 0
@@ -228,9 +229,12 @@ class FakeRuntime:
         self.snapshot = replace(self.snapshot, device_info=self.device_info)
         return self.device_info
 
-    def operate(self, operation: str) -> CommandHandle:
+    def operate(
+        self, operation: str, *, values: tuple[int | float, ...] = ()
+    ) -> CommandHandle:
         self._require_open()
         self.operations.append(operation)
+        self.operation_values.append(values)
         handle = CommandHandle(
             self._next_command_id,
             CommandFamily.DISCRETE_OPERATION,

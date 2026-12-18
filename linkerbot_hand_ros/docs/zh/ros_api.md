@@ -134,7 +134,7 @@ header, unit, raw[]
 O30 TASHAN_GATHER 提供 fn/ft/fd/px 单值，按实际 descriptor 和 `valid_values` 使用，
 不由 ROS 推断物理单位或生成 FnS。
 
-故障仅走标准 /diagnostics 中 `<驱动全名>: faults`，值为 SDK 解码代码与中文解释，未知或过期明确区分。
+标准 `/diagnostics` 的 `<驱动全名>: faults` 保留故障摘要和过期状态。O30 HOP 0.0.4 还通过 `~/state/faults`（`HandFaultState`）发布全部 20 个关节的故障标识和 SDK 解释，包含正常关节。持续采样需设置 `faults_hz > 0`，详见 [O30 示例](o30.md#查询全手故障清错与清错后发送角度)。
 
 ## 堵转状态
 
@@ -170,6 +170,7 @@ L20Lite C5/C6/C7 分别对应阈值、判定时间和维持电流：三个 sette
 | `~/set_position_kp`、`~/set_position_kd`、`~/set_torque_kd` | `SetRawValues` | L6 增益有界 FIFO 接纳，异步等待协议确认 |
 | `~/save_parameters` | `SubmitCommand` | 设备支持时持久化配置；有协议 ACK 的设备等待明确确认 |
 | `~/clear_faults` | `SubmitCommand` | 独立有界 FIFO 的清错命令 |
+| `~/force_set_angles` | `ForceSetAngles` | O30 HOP 0.0.4：清错应答后发送一次角度，合用一个命令 ID，不额外查询或重试 |
 | `~/enable` / `~/disable` / `~/calibrate` | `SubmitCommand` | 设备支持时提交 |
 | `~/recover` | `Recover` | 重新验证身份、清旧目标并读取 baseline 的安全恢复 |
 
