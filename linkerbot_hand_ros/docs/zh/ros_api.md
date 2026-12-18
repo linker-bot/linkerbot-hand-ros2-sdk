@@ -134,7 +134,7 @@ header, unit, raw[]
 O30 TASHAN_GATHER 提供 fn/ft/fd/px 单值，按实际 descriptor 和 `valid_values` 使用，
 不由 ROS 推断物理单位或生成 FnS。
 
-标准 `/diagnostics` 的 `<驱动全名>: faults` 保留故障摘要和过期状态。O30 HOP 0.0.4 还通过 `~/state/faults`（`HandFaultState`）发布全部 20 个关节的故障标识和 SDK 解释，包含正常关节。持续采样需设置 `faults_hz > 0`，详见 [O30 示例](o30.md#查询全手故障清错与清错后发送角度)。
+标准 `/diagnostics` 的 `<驱动全名>: faults` 保留故障摘要和过期状态。O30 HOP 0.0.4 还通过 `~/state/faults`（`HandFaultState`）发布全部 20 个关节的故障标识和中文解释，包含正常关节。持续采样需设置 `faults_hz > 0`，详见 [O30 示例](o30.md#查询全手故障清错与清错后发送角度)。
 
 ## 堵转状态
 

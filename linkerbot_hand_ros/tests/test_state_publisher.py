@@ -357,10 +357,9 @@ def test_o30_fault_topic_preserves_joint_order_and_multiple_decoded_causes():
     assert not msg.joints[0].codes and not msg.joints[0].descriptions
     index = msg.joints[11]
     assert index.joint_name == "index_root2"
-    # Match each code to the SDK's single-bit explanation in its own language.
     assert dict(zip(index.codes, index.descriptions, strict=True)) == {
-        "hand_layer_stall": native.JointFaultStatus(0x01).descriptions[0],
-        "actuator_layer_stall": native.JointFaultStatus(0x02).descriptions[0],
+        "hand_layer_stall": "手层堵转",
+        "actuator_layer_stall": "执行器层堵转",
     }
     assert list(msg.joints[12].codes) == ["unknown_fault"]
     assert not hasattr(index, "raw")

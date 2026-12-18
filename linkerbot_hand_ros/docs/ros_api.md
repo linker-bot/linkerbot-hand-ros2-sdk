@@ -105,7 +105,7 @@ An explicit firmware rejection remains an unsupported-operation error. Repeated 
 
 Stamped state carries acquisition time and raw readings. Sequence and connection generation stay internal. Model documents and private paired-client metadata describe names, units and layouts. See the [message migration reference](messages.md).
 
-Standard `/diagnostics` retains the `<driver full name>: faults` summary and stale status. O30 HOP 0.0.4 also publishes decoded identifiers and SDK descriptions for all 20 joints on `~/state/faults` (`HandFaultState`), including joints with no reported fault. Set `faults_hz > 0` for periodic reads; see [O30 examples](o30.md#whole-hand-faults-clearing-and-motion).
+Standard `/diagnostics` retains the `<driver full name>: faults` summary and stale status. O30 HOP 0.0.4 also publishes decoded identifiers and Chinese descriptions for all 20 joints on `~/state/faults` (`HandFaultState`), including joints with no reported fault. Set `faults_hz > 0` for periodic reads; see [O30 examples](o30.md#whole-hand-faults-clearing-and-motion).
 
 ## Services
 
