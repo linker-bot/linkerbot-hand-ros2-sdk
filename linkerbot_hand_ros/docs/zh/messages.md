@@ -1,6 +1,6 @@
 # 消息字段
 
-本版需要配套的精简 SDK 数据契约（`SampleTimestamp`、raw/meta 与 clock 注入），对应 [SDK PR #248](https://github.com/linker-bot/linkerbot-hand-python-sdk/pulls/248)。仅有相同 Python 包版本号不保证兼容；该 PR 合并前请使用其分支，不能搭配尚未迁移的 SDK main。
+按[快速入门](quick_start.md)安装配套 SDK，确保支持 `SampleTimestamp`、raw/meta、时钟注入及 RS485 发现。[CI 依赖清单](../../../.github/ci-dependencies.json)列出了兼容性测试采用的 Transport 和 Hand 具体提交。
 
 消息包、驱动、Web 和业务节点必须用同一套 ROSIDL 定义构建。3.0 是破坏性消息升级：停止旧节点，在新工作区一起重建三个包及下游消费者，不能混用旧 install。查询完整定义：
 

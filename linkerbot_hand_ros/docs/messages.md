@@ -1,6 +1,6 @@
 # Message fields
 
-This version requires the matching minimal SDK contract (`SampleTimestamp`, raw/meta and clock injection), provided by [SDK PR #248](https://github.com/linker-bot/linkerbot-hand-python-sdk/pulls/248). A matching Python package version alone does not establish compatibility; use that branch until it is merged, rather than an SDK main that still has the previous contract.
+Use the [matching SDK sources](quick_start.md) for `SampleTimestamp`, raw/meta, clock injection and RS485 discovery. The [CI dependency list](../../.github/ci-dependencies.json) records the exact Transport and Hand revisions used for compatibility tests.
 
 Version 3.0 changes the ROSIDL ABI. Stop old nodes and rebuild messages, driver, Web and downstream consumers together in a fresh workspace. Do not overlay old installed interfaces.
 

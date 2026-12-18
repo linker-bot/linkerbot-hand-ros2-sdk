@@ -52,7 +52,7 @@ colcon reuses Ubuntu-provided setuptools/wheel. Do not upgrade setuptools with p
 
 ## 2. Install the latest main sources
 
-Gitea access is required. Install Transport before Hand Python, then build ROS messages,
+Install Transport and Hand Python from the public GitHub repositories, then build ROS messages,
 driver and GUI together. Existing checkouts use the [update guide](update.md).
 
 ```bash
