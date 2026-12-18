@@ -15,6 +15,7 @@ export function mergeState(previous: Device[], incoming: StateDevice[]): Device[
     const merged = {
       ...update,
       description: update.description === undefined ? before?.description ?? null : update.description,
+      interfaces: update.interfaces === undefined ? before?.interfaces : update.interfaces,
       device_info: update.device_info === undefined ? before?.device_info ?? null : update.device_info,
       connection: update.connection ?? before?.connection ?? {},
       model: update.model ?? before?.model ?? { available: false },

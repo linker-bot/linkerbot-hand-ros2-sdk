@@ -27,8 +27,10 @@ export function toPercent(raw: number, joint: Joint): number | null {
   const m = joint.percent_mapping;
   return m?.supported && m.raw_at_hundred !== m.raw_at_zero ? ((raw-m.raw_at_zero)*100/(m.raw_at_hundred-m.raw_at_zero) || 0) : null;
 }
-export function fromPercent(percent: number, joint: Joint): number {
+export function fromPercent(percent: number, joint: Joint): number | null {
   const m = joint.percent_mapping;
+  // Reject out-of-range input before rounding can turn it into a valid endpoint.
+  if (!m?.supported || !finite(percent) || percent < 0 || percent > 100) return null;
   const raw = m.raw_at_zero + percent / 100 * (m.raw_at_hundred-m.raw_at_zero);
   return joint.raw_angle_range.integer_only ? Math.round(raw) : raw;
 }
