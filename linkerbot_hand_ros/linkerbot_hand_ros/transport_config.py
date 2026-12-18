@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -17,6 +18,7 @@ class TransportBackend(str, Enum):
     SOCKETCAN = "socketcan"
     PYTHON_CAN = "python_can"
     VENDOR_CANFD = "vendor_canfd"
+    MODBUS_RTU = "modbus_rtu"
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,8 +106,46 @@ class VendorCANFDConfiguration:
         return TransportBackend.VENDOR_CANFD
 
 
+@dataclass(frozen=True, slots=True)
+class ModbusRTUConfiguration:
+    """RS485 serial descriptor; does not open a port or change device baudrate."""
+
+    port: str
+    baudrate: int = 115200
+    read_timeout_s: float = 0.005
+    write_timeout_s: float = 0.2
+    late_response_guard_s: float = 0.2
+    bus_acquire_timeout_s: float = 1.0
+
+    def __post_init__(self) -> None:
+        _non_empty_string(self.port, "port")
+        _optional_positive_int(self.baudrate, "baudrate")
+        if self.baudrate is None:
+            raise ValidationError("baudrate must be a positive integer")
+        for name in (
+            "read_timeout_s",
+            "write_timeout_s",
+            "late_response_guard_s",
+            "bus_acquire_timeout_s",
+        ):
+            value = getattr(self, name)
+            if (
+                type(value) not in (int, float)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValidationError(f"{name} must be finite and positive")
+
+    @property
+    def backend(self) -> TransportBackend:
+        return TransportBackend.MODBUS_RTU
+
+
 TransportConfiguration = (
-    SocketCANConfiguration | PythonCANConfiguration | VendorCANFDConfiguration
+    SocketCANConfiguration
+    | PythonCANConfiguration
+    | VendorCANFDConfiguration
+    | ModbusRTUConfiguration
 )
 
 
@@ -128,6 +168,21 @@ def parse_transport_configuration(raw: object) -> TransportConfiguration:
         choices = ", ".join(value.value for value in TransportBackend)
         raise ValidationError(f"transport backend must be one of: {choices}") from error
 
+    if backend is TransportBackend.MODBUS_RTU:
+        _reject_unknown(
+            options,
+            {
+                "port",
+                "baudrate",
+                "read_timeout_s",
+                "write_timeout_s",
+                "late_response_guard_s",
+                "bus_acquire_timeout_s",
+            },
+        )
+        if "port" not in options:
+            raise ValidationError("modbus_rtu transport requires port")
+        return ModbusRTUConfiguration(**options)
     if backend is TransportBackend.SOCKETCAN:
         return _parse_socketcan(options)
     if backend is TransportBackend.PYTHON_CAN:

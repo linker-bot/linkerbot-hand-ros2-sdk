@@ -63,12 +63,18 @@ _CONFIG_SETTERS = {
     "accelerations": CommandSemantic.ACCELERATIONS,
     "motion_times": CommandSemantic.MOTION_TIMES,
     **_STALL_SETTERS,
+    "stall_hold_torques": CommandSemantic.STALL_HOLD_TORQUES,
     "limit_compensations": CommandSemantic.LIMIT_COMPENSATIONS,
     "position_kp": CommandSemantic.POSITION_KP,
     "position_kd": CommandSemantic.POSITION_KD,
     "torque_kd": CommandSemantic.TORQUE_KD,
 }
 _RAW_GETTERS = {
+    TelemetrySemantic.CONFIGURED_ANGLES: "get_configured_angles",
+    TelemetrySemantic.CONFIGURED_TORQUES: "get_configured_torques",
+    TelemetrySemantic.STALL_HOLD_TORQUES: "get_stall_hold_torques",
+    TelemetrySemantic.STALL_DETECTION_TIMES: "get_stall_detection_times",
+    TelemetrySemantic.STALL_THRESHOLDS: "get_stall_thresholds",
     TelemetrySemantic.CONFIGURED_SPEEDS: "get_configured_speeds",
     TelemetrySemantic.CONFIGURED_ACCELERATIONS: "get_configured_accelerations",
     TelemetrySemantic.CURRENT_LIMITS: "get_current_limits",

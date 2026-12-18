@@ -14,9 +14,12 @@ from linkerbot_transport.canfd import (
     CANFDTransport,
     SocketCANFDTransport,
 )
+from linkerbot_transport.modbus import ModbusRTUTransport
+from linkerbot_transport.rs485 import SerialConfig
 
 from .driver_config import DriverConfiguration
 from .transport_config import (
+    ModbusRTUConfiguration,
     PythonCANConfiguration,
     SocketCANConfiguration,
     TransportConfiguration,
@@ -57,6 +60,7 @@ class TransportFactories:
     socketcan_fd: TransportConstructor = SocketCANFDTransport
     vendor_canfd: TransportConstructor = CANFDTransport
     link_data_bitrate: LinkDataBitrateReader = _read_link_data_bitrate
+    modbus_rtu: TransportConstructor = ModbusRTUTransport
 
 
 # Recommended CAN FD data bitrate. A profile that leaves the data phase
@@ -80,6 +84,25 @@ def create_transport(
     if not isinstance(constructors, TransportFactories):
         raise ValidationError("factories must be TransportFactories or None")
 
+    if isinstance(configuration, ModbusRTUConfiguration):
+        if capabilities.transport.kind is not TransportKind.RS485:
+            raise ValidationError("modbus_rtu transport requires an RS485 profile")
+        _declared_bitrate(
+            "baudrate",
+            configuration.baudrate,
+            capabilities.transport.nominal_bitrate,
+            capabilities.model,
+        )
+        return constructors.modbus_rtu(
+            SerialConfig(
+                configuration.port,
+                configuration.baudrate,
+                read_timeout_s=configuration.read_timeout_s,
+                write_timeout_s=configuration.write_timeout_s,
+            ),
+            late_response_guard_s=configuration.late_response_guard_s,
+            bus_acquire_timeout_s=configuration.bus_acquire_timeout_s,
+        )
     if isinstance(configuration, SocketCANConfiguration):
         return _create_socketcan(configuration, capabilities, constructors)
     if isinstance(configuration, PythonCANConfiguration):

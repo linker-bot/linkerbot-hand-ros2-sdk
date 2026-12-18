@@ -51,6 +51,9 @@ DEVICE_CONFIG_PARAMETERS = frozenset(
     {
         "command_rate_hz",
         "o30_tactile_batch_reads",
+        "modbus_slave_id",
+        "modbus_matrix_rows",
+        "modbus_matrix_columns",
         "discrete_queue_capacity",
         "mailbox_capacity",
         "route_queue_capacity",
@@ -185,8 +188,13 @@ def read_driver_configuration(
     wire = read_parameter("hop_transport")
     request_id = read_parameter("hop_request_id")
     brs = read_parameter("hop_brs")
-    if not isinstance(protocol, str) or protocol not in ("", "legacy", "hop"):
-        raise ValidationError("protocol must be empty, legacy or hop")
+    if not isinstance(protocol, str) or protocol not in (
+        "",
+        "legacy",
+        "hop",
+        "modbus_rtu",
+    ):
+        raise ValidationError("protocol must be empty, legacy, hop or modbus_rtu")
     if not isinstance(wire, str) or wire not in ("", "can", "can_fd"):
         raise ValidationError("hop_transport must be empty, can or can_fd")
     if type(request_id) is not int or not -1 <= request_id <= 0x3FE:
@@ -249,7 +257,17 @@ def read_driver_configuration(
         read_parameter("transaction_timeout_s"),
         allow_zero=True,
     )
+    matrix_rows = read_parameter("modbus_matrix_rows")
+    matrix_columns = read_parameter("modbus_matrix_columns")
+    if any(
+        type(v) is not int or not 0 <= v <= 15 for v in (matrix_rows, matrix_columns)
+    ):
+        raise ValidationError("Modbus matrix dimensions must be integers within 0..15")
+    if bool(matrix_rows) != bool(matrix_columns):
+        raise ValidationError("Modbus matrix dimensions must both be zero or positive")
     device_config = DeviceConfig(
+        modbus_slave_id=read_parameter("modbus_slave_id"),
+        modbus_matrix_size=(matrix_rows, matrix_columns) if matrix_rows else None,
         o30_tactile_batch_reads=read_parameter("o30_tactile_batch_reads"),
         hop_request_id=None if request_id == -1 else request_id,
         hop_brs=brs,
@@ -272,6 +290,17 @@ def read_driver_configuration(
         recovery_timeout_s=read_parameter("recovery_timeout_s"),
         recovery_retry_delay_s=read_parameter("recovery_retry_delay_s"),
     )
+    if capabilities.protocol is not ProtocolKind.MODBUS_RTU and (
+        device_config.modbus_slave_id != 1
+        or device_config.modbus_matrix_size is not None
+    ):
+        raise ValidationError("Modbus parameters require protocol=modbus_rtu")
+    if (
+        capabilities.protocol is ProtocolKind.MODBUS_RTU
+        and capabilities.model != "L20"
+        and matrix_rows
+    ):
+        raise ValidationError("only L20 supports configuring Modbus matrix dimensions")
     plan = PollingPlan(
         **{
             name: _finite_rate(name, read_parameter(name), allow_zero=True)

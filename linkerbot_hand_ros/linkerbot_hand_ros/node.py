@@ -79,7 +79,9 @@ class LinkerbotHandNode(LifecycleNode):
                 side=None
                 if discovery_candidate.side is HandSide.NOT_APPLICABLE
                 else discovery_candidate.side,
-                protocol="hop"
+                protocol="modbus_rtu"
+                if discovery_candidate.wire_protocol.value == "rs485"
+                else "hop"
                 if discovery_candidate.address.scheme
                 in {"hop_endpoint", "o30_hop_endpoint"}
                 else "legacy",
@@ -107,6 +109,9 @@ class LinkerbotHandNode(LifecycleNode):
                     else -1
                 ),
                 "hop_brs": discovery_candidate.hop_brs,
+                "modbus_slave_id": discovery_candidate.address.request_id
+                if capabilities.protocol.value == "modbus_rtu"
+                else 1,
                 "model": discovery_candidate.model,
                 "side": (
                     ""

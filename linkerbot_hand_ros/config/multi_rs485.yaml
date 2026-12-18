@@ -1,0 +1,35 @@
+/linkerbot_hand_container:
+  ros__parameters:
+    device_namespaces: [l20_right, l6_left, o6_left]
+    autostart: true
+/l20_right/linkerbot_hand:
+  ros__parameters:
+    model: l20
+    side: right
+    protocol: modbus_rtu
+    transport_json: '{"backend":"modbus_rtu","port":"/dev/ttyUSB0"}'
+    modbus_slave_id: 1
+    command_rate_hz: 20.0
+    angles_hz: 20.0
+    publish_rate_hz: 20.0
+/l6_left/linkerbot_hand:
+  ros__parameters:
+    model: l6
+    side: left
+    protocol: modbus_rtu
+    transport_json: '{"backend":"modbus_rtu","port":"/dev/ttyUSB1"}'
+    modbus_slave_id: 40
+    command_rate_hz: 20.0
+    angles_hz: 20.0
+    current_hz: 5.0
+    publish_rate_hz: 20.0
+/o6_left/linkerbot_hand:
+  ros__parameters:
+    model: o6
+    side: left
+    protocol: modbus_rtu
+    transport_json: '{"backend":"modbus_rtu","port":"/dev/ttyUSB2"}'
+    modbus_slave_id: 40
+    command_rate_hz: 20.0
+    angles_hz: 20.0
+    publish_rate_hz: 20.0

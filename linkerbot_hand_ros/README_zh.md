@@ -46,3 +46,5 @@
 元触三轴触觉及 TASHAN/JZG 字段、频率和订阅说明见 [O30 触觉适配](docs/zh/yuanchu.md)。
 
 A30 预览版支持需要配套 SDK，详见 [A30 说明](docs/zh/a30.md)。
+
+RS485：参见 [L6/O6/L20 配置及自动发现说明](docs/zh/rs485.md)。

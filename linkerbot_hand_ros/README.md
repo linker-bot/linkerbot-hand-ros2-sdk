@@ -48,3 +48,5 @@ arrival requires valid feedback from the current connection generation.
 O30 YuanChu XYZ fields and existing TASHAN/JZG topics, units and polling are described in [the tactile integration guide (Chinese)](docs/zh/yuanchu.md). Rebuild all message consumers after updating `ForceSensorValue` (`element_count` and `component_count` are new).
 
 A30 preview support requires the companion SDK; see the [A30 guide](docs/a30.md).
+
+RS485: see the [L6/O6/L20 configuration guide](docs/rs485.md).

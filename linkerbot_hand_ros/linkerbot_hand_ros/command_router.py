@@ -49,6 +49,7 @@ _RAW_SETTERS = {
     CommandSemantic.STALL_DETECTION_TIMES: "set_stall_detection_times",
     CommandSemantic.STALL_THRESHOLDS: "set_stall_thresholds",
     CommandSemantic.STALL_HOLD_CURRENTS: "set_stall_hold_currents",
+    CommandSemantic.STALL_HOLD_TORQUES: "set_stall_hold_torques",
     CommandSemantic.LIMIT_COMPENSATIONS: "set_limit_compensations",
     CommandSemantic.POSITION_KP: "set_position_kp",
     CommandSemantic.POSITION_KD: "set_position_kd",

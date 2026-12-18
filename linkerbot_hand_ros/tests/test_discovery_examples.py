@@ -44,6 +44,7 @@ def sdk_enumeration_without_hardware(monkeypatch):
         return enumerate_channels
 
     for backend, source in (
+        ("rs485", sdk_sources.RS485DiscoverySource),
         ("socketcan", sdk_sources.SocketCANDiscoverySource),
         ("pcan", sdk_sources.PCANDiscoverySource),
         ("slcan", sdk_sources.SLCANDiscoverySource),
@@ -114,7 +115,11 @@ def test_example_settings_or_deployment_are_reusable_in_a_new_process(path, tmp_
     else:
         config = parse_discovery_config(load_yaml(path), base_dir=path.parent)
         backend = config.backends[0]
-        model = "L6" if backend == "socketcan" or "classic" in path.name else "L30"
+        model = (
+            "L6"
+            if backend in ("socketcan", "rs485") or "classic" in path.name
+            else "L30"
+        )
         candidate = _candidate(model, channel=config.channels[0], provider=backend)
         selected = select_hands(
             config, scan=lambda _: _report(candidate), emit=lambda _: None
