@@ -21,7 +21,7 @@ build the packages and read device state.
 
 ## Device features
 
-- [Seven-model ROS guide](docs/models.md): joint counts, speed/acceleration, current/torque and special operations.
+- [Model ROS guide](docs/models.md): joint counts, speed/acceleration, current/torque and special operations.
 - [Commands and Python examples](docs/examples.md): publish targets, read settings and use a persistent client.
 - [Tactile fields](docs/force.md): matrices, normal/tangential fields, proximity and polling.
 - [Web console](docs/gui.md): Multi-hand state, optional models and ROS control.
@@ -46,3 +46,5 @@ Acceptance, dispatch, protocol acknowledgement and mechanical arrival are separa
 arrival requires valid feedback from the current connection generation.
 
 O30 YuanChu XYZ fields and existing TASHAN/JZG topics, units and polling are described in [the tactile integration guide (Chinese)](docs/zh/yuanchu.md). Rebuild all message consumers after updating `ForceSensorValue` (`element_count` and `component_count` are new).
+
+A30 preview support requires the companion SDK; see the [A30 guide](docs/a30.md).

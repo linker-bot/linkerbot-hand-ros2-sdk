@@ -80,6 +80,13 @@ _RAW_GETTERS = {
     TelemetrySemantic.TORQUE_KD: "get_torque_kd",
 }
 
+# These optional SDK channels use the existing low-frequency raw services.
+for _name in ("voltage_limits", "temperature_limits"):
+    if (_command := CommandSemantic.__members__.get(_name.upper())) is not None:
+        _CONFIG_SETTERS[_name] = _command
+    if (_telemetry := TelemetrySemantic.__members__.get(_name.upper())) is not None:
+        _RAW_GETTERS[_telemetry] = f"get_{_name}"
+
 
 class ManagementInterface:
     """Own bounded admin execution and reliable service endpoints."""
@@ -279,7 +286,7 @@ class ManagementInterface:
                 return response
             try:
                 timeout = self._request_timeout(request.timeout_s)
-                info, generation = self._worker.call(
+                info, _ = self._worker.call(
                     "get_sensor_info",
                     lambda: self._read_in_generation(
                         lambda: self._device().get_sensor_info(timeout=timeout)
@@ -287,7 +294,6 @@ class ManagementInterface:
                     timeout_s=_worker_timeout(timeout),
                 )
                 response.sensors = sensor_info_to_messages(info)
-                response.connection_generation = generation
                 response.success = True
                 response.message = "sensor information available"
             except Exception as error:

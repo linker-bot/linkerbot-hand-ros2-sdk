@@ -6,6 +6,8 @@ Version 3.0 changes the ROSIDL ABI. Stop old nodes and rebuild messages, driver,
 
 ## Default state
 
+`GetSensorInfo` responses now contain `success`, `sensors`, `error_code` and `message`; `connection_generation` is removed. Rebuild the message package, driver, Web and generated service clients together. The driver still rejects sensor-information reads that cross a connection change.
+
 Angles (`HandJointState`) and measured speed, current, torque, temperature and voltage (`HandStateTelemetry`) use `header`, `unit`, `raw`, in that order. `unit` is a string copied from the SDK sample; an empty string means unknown. Readings are not rescaled. `HandDeviceInfo` on the topic and in `get_device_info.info` has neither `meta` nor `header`.
 
 Public sample messages do not carry sequence or connection generation. `HandTelemetry` and `SampleMetadata` are removed; rebuild subscribers to torque/voltage with `HandStateTelemetry`. Per-channel counters and connection isolation remain internal. Simulation time zero is valid. `HandStallProtectionState` contains `header`, `detection_times[]`, `thresholds[]`, `hold_currents[]` and one corresponding `*_unit` string per array; its stamp is the oldest acquisition among the included settings, and unsupported thresholds are empty. Management services keep their existing flat arrays and headers.

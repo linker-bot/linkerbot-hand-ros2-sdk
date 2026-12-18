@@ -34,6 +34,8 @@ and a separate workspace for each ROS distribution.
 
 Open the [Web console](linkerbot_hand_ros/docs/gui.md) with `ros2 launch linkerbot_hand_gui hand_gui.launch.py`.
 
+A30 preview support requires the companion SDK; see the [A30 guide](linkerbot_hand_ros/docs/a30.md).
+
 Project-specific validation commands are documented in [Development checks](DEVELOPMENT.md).
 
 ## Contributing and license

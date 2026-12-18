@@ -31,7 +31,6 @@ def build_diagnostic_status(
         status.values = [
             _value("connected", health.connected),
             _value("connection_state", health.connection_state.value),
-            _value("connection_generation", health.connection_generation),
             _value("identity_verified", health.identity_verified),
             _value("polling_active", health.polling_active),
             _value("consecutive_errors", health.consecutive_errors),
@@ -262,7 +261,14 @@ __all__ = ["build_diagnostic_status"]
 
 
 def build_fault_diagnostics(
-    *, node_name, model, snapshot, capabilities, health, force_stale=False
+    *,
+    node_name,
+    model,
+    snapshot,
+    capabilities,
+    health,
+    force_stale=False,
+    verbose=False,
 ):
     """Publish decoded faults only, using standard diagnostics and original stamp."""
     from linkerbot_hand import TelemetrySemantic, describe_fault
@@ -302,9 +308,10 @@ def build_fault_diagnostics(
                         "; ".join(f"{code}: {describe_fault(code)}" for code in faults),
                     )
                 )
+        if verbose:
+            values.append(_value("sequence", sample.meta.sequence))
         values.extend(
             (
-                _value("sequence", sample.meta.sequence),
                 _value("collected_at.sec", sample.meta.collected_at.sec),
                 _value("collected_at.nanosec", sample.meta.collected_at.nanosec),
             )

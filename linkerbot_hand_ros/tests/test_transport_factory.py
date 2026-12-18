@@ -111,19 +111,28 @@ def _driver_parameters(**overrides):
     return values
 
 
-def test_socketcan_selects_classic_can_without_opening_it():
+@pytest.mark.parametrize(
+    "configuration,expected_args",
+    (
+        (SocketCANConfiguration("can1"), ("can1", "socketcan")),
+        (PythonCANConfiguration("PCAN_USBBUS1", "pcan"), ("PCAN_USBBUS1", "pcan")),
+    ),
+)
+def test_classic_backends_use_model_bitrate_without_opening(
+    configuration, expected_args
+):
     classic = ConstructorSpy(result=NoIOTransport())
     socketcan_fd = ConstructorSpy()
     vendor = ConstructorSpy()
 
     transport = create_transport(
-        SocketCANConfiguration("can1"),
+        configuration,
         _capabilities("L6"),
         factories=TransportFactories(classic, socketcan_fd, vendor),
     )
 
     assert transport is classic.result
-    assert classic.calls == [(("can1", "socketcan"), {})]
+    assert classic.calls == [(expected_args, {"bitrate": 1_000_000})]
     assert not socketcan_fd.calls
     assert not vendor.calls
     assert transport.io_calls == 0
@@ -265,6 +274,25 @@ def test_vendor_canfd_does_not_consult_the_link():
 
     assert link.channels == []
     assert vendor.calls[0][1]["config"].dat_baud == 5_000_000
+
+
+@pytest.mark.parametrize("model", ("L6", "O6", "L20Lite", "L20"))
+@pytest.mark.parametrize(
+    "configuration",
+    (
+        SocketCANConfiguration("can0", nominal_bitrate=500_000),
+        PythonCANConfiguration("PCAN_USBBUS1", "pcan", nominal_bitrate=500_000),
+    ),
+)
+def test_fixed_nominal_bitrate_rejects_conflicts_before_constructing_transport(
+    model, configuration
+):
+    spies = [ConstructorSpy() for _ in range(3)]
+    with pytest.raises(ValidationError, match="nominal_bitrate .* conflicts"):
+        create_transport(
+            configuration, _capabilities(model), factories=TransportFactories(*spies)
+        )
+    assert not any(spy.calls for spy in spies)
 
 
 def test_transport_factory_rejects_bitrate_and_backend_conflicts():

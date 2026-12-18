@@ -11,6 +11,8 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 
 ## 默认状态
 
+`GetSensorInfo` 响应现为 `success`、`sensors`、`error_code`、`message`，删除 `connection_generation`。消息包、驱动、Web 及生成的服务客户端需要一起重建；驱动仍拒绝读取期间发生连接切换的传感器信息。
+
 角度 `HandJointState` 和实测速度、电流、转矩、温度、电压 `HandStateTelemetry` 依次包含 `header`、`unit`、`raw`。`unit` 为字符串，直接取自 SDK 样本，未知为空字符串，不换算数值。身份话题及 `get_device_info.info` 不带 `meta` 或 `header`。各查询独立，没有新样本就不重发缓存。
 
 公共采样消息不再携带 `sequence`、`connection_generation`，删除 `HandTelemetry` 与 `SampleMetadata`；转矩、电压订阅改用 `HandStateTelemetry`，与消息包一并重建。逐通道计数和连接隔离继续在内部维护，仿真时刻 0 仍是合法时间。`HandStallProtectionState` 包含 `header`、`detection_times[]`、`thresholds[]`、`hold_currents[]` 以及各数组对应的 `*_unit` 字符串；时间戳取所包含参数最早的采集时间，不支持的 thresholds 为空。查询服务保留已有的扁平数组与 header。

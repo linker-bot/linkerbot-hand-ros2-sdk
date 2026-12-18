@@ -142,10 +142,11 @@ def _create_socketcan(
                 "CAN FD SocketCAN options are invalid for a classic CAN hand",
                 model=capabilities.model,
             )
-        # Classic python-can uses the bitrate configured on the Linux interface.
-        # The value above is still checked against the SDK source of truth.
-        _ = nominal_bitrate
-        return factories.classic_can(configuration.channel, "socketcan")
+        # Linux configures the link separately; keep the descriptor and pool
+        # key consistent with the validated connection parameters.
+        return factories.classic_can(
+            configuration.channel, "socketcan", bitrate=nominal_bitrate
+        )
     if capabilities.transport.kind is not TransportKind.CAN_FD:
         raise ValidationError(
             f"SocketCAN does not support transport kind "
@@ -183,7 +184,7 @@ def _create_python_can(
             "python_can is only valid for classic CAN hand profiles",
             model=capabilities.model,
         )
-    _declared_bitrate(
+    nominal_bitrate = _declared_bitrate(
         "nominal_bitrate",
         configuration.nominal_bitrate,
         capabilities.transport.nominal_bitrate,
@@ -192,6 +193,7 @@ def _create_python_can(
     return factories.classic_can(
         configuration.interface_name,
         configuration.interface_type,
+        bitrate=nominal_bitrate,
     )
 
 
@@ -203,7 +205,7 @@ def _create_vendor_canfd(
     classic_hop = (
         capabilities.transport.kind is TransportKind.CAN
         and capabilities.protocol.value == "hop"
-        and capabilities.model in ("L6", "O6", "O30")
+        and capabilities.model in ("L6", "O6", "O30", "A30")
     )
     if capabilities.transport.kind is not TransportKind.CAN_FD and not classic_hop:
         raise ValidationError(
@@ -244,10 +246,13 @@ def _declared_bitrate(
     model: str,
 ) -> int:
     if declared is None:
-        raise ValidationError(
-            f"{model} does not declare {name}",
-            model=model,
-        )
+        if configured is None:
+            raise ValidationError(
+                f"{model} requires explicit {name} in transport_json; "
+                "the SDK does not declare a default",
+                model=model,
+            )
+        return configured
     if configured is not None and configured != declared:
         raise ValidationError(
             f"{name} {configured} conflicts with {model} capability {declared}",

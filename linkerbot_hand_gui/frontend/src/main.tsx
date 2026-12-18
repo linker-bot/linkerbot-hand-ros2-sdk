@@ -211,7 +211,7 @@ function RegionCard({ region, summary, history, minimum, maximum }: { history: D
       : <div className="vector">{region.values.length ? region.values.map(format).join(', ') : '—'}</div>}
     {direction && <DirectionTrend region={direction} history={history} />}
     {summary.length > 0 && <dl className="finger-summary">{summary.map(s => <div key={s.field}><dt>{s.field}</dt><dd>{s.valid && !s.stale ? format(s.values[0]) : '—'} {s.unit}</dd></div>)}</dl>}
-    <div className="sample-meta"><span>{region.yuanChuPoints ? '19 个三轴测点' : shaped ? `${region.rows} × ${region.columns}` : `${region.values.length} 个值`}</span><span>{region.unit}</span><span>序号 {region.meta.sequence}</span></div>
+    <div className="sample-meta"><span>{region.yuanChuPoints ? '19 个三轴测点' : shaped ? `${region.rows} × ${region.columns}` : `${region.values.length} 个值`}</span><span>{region.unit}</span></div>
     <p className="muted sensor-note" title={region.note}>{region.note}</p>
     <TactileFieldGuide region={region} summary={summary} />
   </article>;

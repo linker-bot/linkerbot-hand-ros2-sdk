@@ -63,6 +63,15 @@ _SNAPSHOT_ATTRIBUTES = {
     TelemetrySemantic.TORQUE_KD: "torque_kd",
 }
 
+for _name, _family in (
+    ("voltage_limits", "VOLTAGE_LIMIT"),
+    ("temperature_limits", "TEMPERATURE_LIMIT"),
+):
+    if (_command := CommandSemantic.__members__.get(_name.upper())) is not None:
+        _FAMILIES[_command] = CommandFamily[_family]
+    if (_telemetry := TelemetrySemantic.__members__.get(_name.upper())) is not None:
+        _SNAPSHOT_ATTRIBUTES[_telemetry] = _name
+
 
 _DEVICE_INFO_GATE_TIMEOUT_S = 10.0
 

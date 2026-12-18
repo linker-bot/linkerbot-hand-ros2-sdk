@@ -23,8 +23,9 @@ from sample_data import native_meta
     ],
 )
 @pytest.mark.parametrize("raw", [0, *(1 << bit for bit in range(8)), 255])
+@pytest.mark.parametrize("verbose", [False, True])
 def test_decoded_faults_remain_visible_without_raw_or_boolean_duplicates(
-    model, status_type, raw
+    model, status_type, raw, verbose
 ):
     caps = get_declared_capabilities(
         model, **({} if model == "L30" else {"side": "right"})
@@ -49,10 +50,14 @@ def test_decoded_faults_remain_visible_without_raw_or_boolean_duplicates(
         snapshot=snapshot,
         capabilities=caps,
         health=health,
+        verbose=verbose,
     )[0]
     assert result.name == "/hand: faults"
     assert result.level == (DiagnosticStatus.ERROR if raw else DiagnosticStatus.OK)
     values = {value.key: value.value for value in result.values}
+    assert ("sequence" in values) == verbose
+    assert values["collected_at.sec"] == str(sample.meta.collected_at.sec)
+    assert values["collected_at.nanosec"] == str(sample.meta.collected_at.nanosec)
     for code in sample.fault_statuses[0]:
         assert code in values[caps.joint_names[0]]
     assert not hasattr(sample, "raw")
@@ -64,6 +69,7 @@ def test_decoded_faults_remain_visible_without_raw_or_boolean_duplicates(
             snapshot=snapshot,
             capabilities=caps,
             health=health,
+            verbose=verbose,
         )[0].level
         == DiagnosticStatus.STALE
     )

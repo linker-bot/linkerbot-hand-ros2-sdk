@@ -200,6 +200,12 @@ def read_driver_configuration(
         or (discovered_capabilities.protocol if discovered_capabilities else None),
     )
     hop = capabilities.protocol is ProtocolKind.HOP
+    if (
+        capabilities.model == "A30"
+        and discovered_capabilities is None
+        and request_id == -1
+    ):
+        raise ValidationError("A30 requires an explicit hop_request_id (0..0x3FE)")
     if not hop and (wire or request_id != -1 or brs):
         raise ValidationError("HOP parameters require protocol=hop")
     hop_transport = TransportKind(

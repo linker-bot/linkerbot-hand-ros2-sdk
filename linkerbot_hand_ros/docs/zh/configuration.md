@@ -176,4 +176,4 @@ ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=/absolute/path/hands
 ros2 param set /linkerbot_hand diagnostics_verbose true
 ```
 
-最近 ROS 发布/命令错误会影响当前状态；累计历史错误不会让恢复后的状态永久报警。设备故障样本仍保留采集时间和序号；未知总线错误计数保持 none，不填 0。Web 的诊断页面展示驱动当前提供的数据，测频工具主动启用详细计数。
+最近 ROS 发布/命令错误会影响当前状态；累计历史错误不会让恢复后的状态永久报警。设备故障样本在两种模式下均保留采集时间；连接代次和采样序号只在详细诊断中输出，内部隔离与去重继续执行。未知总线错误计数保持 none，不填 0。Web 的诊断页面展示驱动当前提供的数据，测频工具主动启用详细计数。

@@ -55,6 +55,11 @@ _RAW_SETTERS = {
     CommandSemantic.TORQUE_KD: "set_torque_kd",
 }
 
+# Keep existing models importable with SDKs predating the A30 limit APIs.
+for _name in ("voltage_limits", "temperature_limits"):
+    if (_semantic := CommandSemantic.__members__.get(_name.upper())) is not None:
+        _RAW_SETTERS[_semantic] = f"set_{_name}"
+
 
 def route_joint_command(
     device: HandDevice,

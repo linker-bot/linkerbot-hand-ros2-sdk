@@ -176,6 +176,8 @@ ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=/absolute/path/hands
 contains communication health, active/paused/error channel rates, timeouts and
 fault summaries with abnormal joints only. Set it to true for full frame/byte,
 command and sample-age counters. Current ROS operation failures affect status;
-historical totals do not keep a recovered device in warning. Unknown bus-error
+historical totals do not keep a recovered device in warning. Fault acquisition
+timestamps remain available in both modes; connection and sample counters are
+only exposed in verbose diagnostics. Unknown bus-error
 counts remain none. Web displays the supplied diagnostics; the benchmark explicitly
 enables full counters.
