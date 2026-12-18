@@ -808,7 +808,10 @@ async def test_first_sensor_query_preserves_the_web_session(model):
     rclpy.init(args=[], context=context)
     store = StateStore()
     runtime = RosRuntime(store, context)
-    driver = TestDriver(context, "/web_sensors", model.lower(), "right")
+    # DDS may still advertise the previous model's endpoints during teardown.
+    driver = TestDriver(
+        context, f"/web_sensors_{model.lower()}", model.lower(), "right"
+    )
     root = driver.get_fully_qualified_name()
     driver.cap.sensors = []
     driver.metadata.publish(driver.cap)
