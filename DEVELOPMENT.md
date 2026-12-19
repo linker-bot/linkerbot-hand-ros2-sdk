@@ -1,8 +1,8 @@
 # 本地开发检查
 
 先按[安装](linkerbot_hand_ros/docs/zh/quick_start.md)或[更新](linkerbot_hand_ros/docs/zh/update.md)
-准备 Transport、Hand Python 和 ROS 的最新 `main`，构建消息包及所有消费者。
-依赖源码更新后重新构建，不从另一 Python 环境借用已生成的 ROSIDL 类型。
+用 pip 安装 Hand SDK，构建消息包及所有消费者。
+依赖更新后重新构建，不从另一 Python 环境借用已生成的 ROSIDL 类型。
 
 在独立测试终端、仓库根目录运行：
 
@@ -36,10 +36,16 @@ ruff format --check .
 
 ## Docker 验证 Humble 与 Jazzy
 
-安装 Docker 并确保当前用户能访问 Docker daemon。先按安装指南准备 Transport 和
-Hand Python 的最新 `main` 源码；无需在宿主机安装 ROS 或 Python 依赖。在本仓库根目录运行：
+安装 Docker 并确保当前用户能访问 Docker daemon。只有这组跨仓库测试需要额外克隆 Transport 和 Hand Python；
+无需在宿主机安装 ROS 或 Python 依赖。在本仓库根目录运行（已有依赖源码时跳过克隆，按实际路径调整参数）：
 
 ```bash
+mkdir -p "$HOME/linkerbot_deps"
+git clone --branch main --depth 1 https://github.com/linker-bot/linkerbot-transport.git \
+  "$HOME/linkerbot_deps/linkerbot-transport"
+git clone --branch main --depth 1 https://github.com/linker-bot/linkerbot-hand-python-sdk.git \
+  "$HOME/linkerbot_deps/linkerbot-hand"
+
 bash tests/docker/run.sh humble \
   "$HOME/linkerbot_deps/linkerbot-transport" "$HOME/linkerbot_deps/linkerbot-hand"
 bash tests/docker/run.sh jazzy \

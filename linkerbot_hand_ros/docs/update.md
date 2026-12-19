@@ -16,24 +16,17 @@ source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
 ```
 
-Set Transport, Hand and ROS origins to their current repository URLs, update all three
-`main` branches and reinstall the editable dependencies:
+Upgrade the SDK in the venv and fast-forward the ROS 2 repository using its existing `origin`.
+pip manages Transport automatically. If you previously used `pip install -e` for either package
+or installed a source archive with the same version, add `--force-reinstall` to the
+`pip install` command when switching to PyPI. Your local source directories are preserved.
+Before 1.1.0 reaches PyPI, use the alternative
+install command in the [quick start](quick_start.md).
 
 ```bash
-git -C ~/linkerbot_deps/linkerbot-transport remote set-url origin \
-  https://github.com/linker-bot/linkerbot-transport.git
-git -C ~/linkerbot_deps/linkerbot-transport switch main
-git -C ~/linkerbot_deps/linkerbot-transport pull --ff-only origin main
-git -C ~/linkerbot_deps/linkerbot-hand remote set-url origin \
-  https://github.com/linker-bot/linkerbot-hand-python-sdk.git
-git -C ~/linkerbot_deps/linkerbot-hand switch main
-git -C ~/linkerbot_deps/linkerbot-hand pull --ff-only origin main
-git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" remote set-url origin \
-  https://github.com/linker-bot/linkerbot-hand-ros2-sdk.git
+python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main
-python -m pip install -e "$HOME/linkerbot_deps/linkerbot-transport[all]" \
-  -e "$HOME/linkerbot_deps/linkerbot-hand"
 ```
 
 Rebuild the workspace and downstream message consumers:
@@ -61,11 +54,10 @@ Rediscover devices and verify their capabilities and current state before sendin
 If generated ROS interfaces are inconsistent, remove only the affected build/install outputs
 and rebuild the message package and its consumers together.
 
-To record the exact sources used for a deployment:
+Record the installed Python package versions and the ROS 2 commit:
 
 ```bash
-git -C ~/linkerbot_deps/linkerbot-transport rev-parse HEAD
-git -C ~/linkerbot_deps/linkerbot-hand rev-parse HEAD
+python -m pip show linkerbot-hand linkerbot-transport
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" rev-parse HEAD
 ```
 

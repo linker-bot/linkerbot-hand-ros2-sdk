@@ -1,6 +1,6 @@
 # ROS 2 API Reference
 
-The driver exposes the latest Hand SDK `main` contract through typed interfaces. Topic
+The driver exposes the Hand SDK contract through typed interfaces. Topic
 arrays follow the model joint order or `HandCommandClient.joint_names`; there is no
 ROS model table.
 

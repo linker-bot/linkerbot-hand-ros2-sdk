@@ -47,27 +47,27 @@ python -m pip install --upgrade pip
 
 colcon 复用 Ubuntu 提供的 setuptools/wheel，不要用 pip 升级这个构建环境中的 setuptools。
 
-## 2. 安装最新 main 源码
+## 2. 安装 SDK，克隆 ROS 2 仓库
 
-先从 GitHub 公开仓库安装 Transport 和 Hand Python，再一起构建 ROS 消息包、驱动和 GUI。
-已有源码目录请按[更新指南](update.md)操作。
+在上一步的虚拟环境中安装 `linkerbot-hand`。pip 会自动安装 Transport 和 CAN、CAN FD、
+RS485 的 Python 依赖。适配器驱动和 MiniCANFD 厂商库请按[接口说明](manual_connection.md)准备。
+已有工作空间请按[更新指南](update.md)操作。
 
 ```bash
-mkdir -p ~/linkerbot_deps
-cd ~/linkerbot_deps
-git clone --branch main --depth 1 \
-  https://github.com/linker-bot/linkerbot-transport.git linkerbot-transport
-git clone --branch main --depth 1 \
-  https://github.com/linker-bot/linkerbot-hand-python-sdk.git linkerbot-hand
-python -m pip install -e './linkerbot-transport[all]' -e ./linkerbot-hand
+python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
+```
 
+若在 1.1.0 发布到 PyPI 前试用，请将上面的安装命令替换为
+`python -m pip install --upgrade https://github.com/linker-bot/linkerbot-hand-python-sdk/archive/refs/heads/main.zip`。
+
+只需克隆 ROS 2 仓库：
+
+```bash
 mkdir -p "$HOME/linkerbot_${ROS_DISTRO}_ws/src"
 cd "$HOME/linkerbot_${ROS_DISTRO}_ws/src"
 git clone --branch main --depth 1 \
   https://github.com/linker-bot/linkerbot-hand-ros2-sdk.git linkerbot-hand-ros
 ```
-
-本地 `linkerbot-hand` 目录对应 `linkerbot-hand-python-sdk` 仓库，Python 包名仍为 `linkerbot-hand`。
 
 ## 3. 构建并验证
 

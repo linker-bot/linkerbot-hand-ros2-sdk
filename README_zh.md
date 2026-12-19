@@ -10,8 +10,8 @@
 
 ## 快速启动
 
-Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy；依赖和本仓库使用最新
-`main`。使用对应的系统 Python，各 ROS 发行版使用独立工作空间。
+Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy。使用对应的系统 Python，各发行版使用独立工作空间。
+只需克隆本仓库。用 pip 安装 `linkerbot-hand` 时，会自动安装 Transport 和 CAN、CAN FD、RS485 的 Python 依赖。
 
 1. 按[快速入门](linkerbot_hand_ros/docs/zh/quick_start.md)安装并构建。
 2. [准备通信接口](linkerbot_hand_ros/docs/zh/connection.md)，启动唯一一只手：
@@ -29,12 +29,11 @@ Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy；依赖和本仓�
 [完整使用手册](linkerbot_hand_ros/README_zh.md) ·
 [型号功能](linkerbot_hand_ros/docs/zh/models.md) ·
 [ROS API](linkerbot_hand_ros/docs/zh/ros_api.md) ·
-[更新源码](linkerbot_hand_ros/docs/zh/update.md)
+[更新 SDK 与 ROS](linkerbot_hand_ros/docs/zh/update.md)
 
 运行 `ros2 launch linkerbot_hand_gui hand_gui.launch.py` 打开[Web 上位机](linkerbot_hand_ros/docs/zh/gui.md)。
 
-
-请使用配套的 GitHub Hand Python SDK。更新消息定义后重新构建，并在驱动端和 GUI 端加载同一套工作空间。Humble 的 Web GUI 通过 `state/tactile_sensors` 获取聚合触觉数据，Jazzy 还可订阅通过消息类型哈希校验的独立力字段话题。
+更新消息定义后重新构建，并在驱动端和 GUI 端加载同一套工作空间。Humble 的 Web GUI 通过 `state/tactile_sensors` 获取聚合触觉数据，Jazzy 还可订阅通过消息类型哈希校验的独立力字段话题。
 
 A30 预览版支持需要配套 SDK，详见 [A30 说明](linkerbot_hand_ros/docs/zh/a30.md)。
 

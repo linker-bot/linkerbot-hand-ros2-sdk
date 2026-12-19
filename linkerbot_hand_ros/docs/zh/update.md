@@ -15,23 +15,15 @@ source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
 ```
 
-将 Transport、Hand 和 ROS 的 `origin` 设为当前仓库地址，更新三个仓库的 `main`，重新安装源码依赖：
+在虚拟环境中升级 SDK，用现有的 `origin` 快进 ROS 2 仓库。Transport 由 pip 自动管理。
+若之前用 `pip install -e` 安装过 SDK 或 Transport，或安装过同版本的预发布源码包，
+切换到 PyPI 时请在下方 `pip install` 命令中加上 `--force-reinstall`，本地源码目录会保留。
+1.1.0 发布前试用请使用[快速开始](quick_start.md)中的临时安装命令。
 
 ```bash
-git -C ~/linkerbot_deps/linkerbot-transport remote set-url origin \
-  https://github.com/linker-bot/linkerbot-transport.git
-git -C ~/linkerbot_deps/linkerbot-transport switch main
-git -C ~/linkerbot_deps/linkerbot-transport pull --ff-only origin main
-git -C ~/linkerbot_deps/linkerbot-hand remote set-url origin \
-  https://github.com/linker-bot/linkerbot-hand-python-sdk.git
-git -C ~/linkerbot_deps/linkerbot-hand switch main
-git -C ~/linkerbot_deps/linkerbot-hand pull --ff-only origin main
-git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" remote set-url origin \
-  https://github.com/linker-bot/linkerbot-hand-ros2-sdk.git
+python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main
-python -m pip install -e "$HOME/linkerbot_deps/linkerbot-transport[all]" \
-  -e "$HOME/linkerbot_deps/linkerbot-hand"
 ```
 
 重建工作空间及依赖消息定义的下游包：
@@ -58,11 +50,10 @@ ROS 重建不会下载或更新该资源仓库。
 在新终端[重新加载环境](quick_start.md#4-每个终端加载环境)，再次发现设备，确认能力及当前反馈后再发目标。
 若生成的 ROS 接口不一致，只清理受影响的 build/install 产物，并一起重建消息包与消费者。
 
-记录实际使用的源码提交，便于复现：
+记录 Python 包版本与 ROS 2 源码提交，便于复现：
 
 ```bash
-git -C ~/linkerbot_deps/linkerbot-transport rev-parse HEAD
-git -C ~/linkerbot_deps/linkerbot-hand rev-parse HEAD
+python -m pip show linkerbot-hand linkerbot-transport
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" rev-parse HEAD
 ```
 

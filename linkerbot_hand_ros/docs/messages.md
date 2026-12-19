@@ -1,6 +1,6 @@
 # Message fields
 
-Use the [matching SDK sources](quick_start.md) for `SampleTimestamp`, raw/meta, clock injection and RS485 discovery. The [CI dependency list](../../.github/ci-dependencies.json) records the exact Transport and Hand revisions used for compatibility tests.
+Use the [matching SDK package](quick_start.md) for `SampleTimestamp`, raw/meta, clock injection and RS485 discovery. The [CI dependency list](../../.github/ci-dependencies.json) records the exact Transport and Hand revisions used for compatibility tests.
 
 Version 3.0 changes the ROSIDL ABI. Stop old nodes and rebuild messages, driver, Web and downstream consumers together in a fresh workspace. Do not overlay old installed interfaces.
 
