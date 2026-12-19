@@ -64,11 +64,16 @@ ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=/实际路径/deploy
 ```bash
 ros2 launch linkerbot_hand_ros multi_hand.launch.py discover:=true \
   channels:=can0,can1 output:=./hands-lab.yaml
-# 结束前有序失活、cleanup 并退出；下一进程复用该文件。
+# 有序失活、cleanup 并退出，再使用上一步打印的 config:= 命令。
 ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=./hands-lab.yaml
 ```
 
-生成文件保留可取得的身份条件、实际端点、namespace 和逐手参数；新设备不自动加入，已有输出不覆盖。跨后端使用对应高级模板生成，例：`discover:=true discovery_config:=/实际路径/discovery-pcan-fd.yaml output:=./hands-pcan.yaml`。
+`config:=` 重新核对保存的身份和端点，不加入新设备，也不改写 namespace 和逐手参数。
+要重新发现，请再次使用 `discover:=true`。部署变化时，原文件会备份到 `hands-lab.yaml.bak`。
+如果 `hands-lab.yaml` 是其他文件，请按日志提示使用实际路径，例如
+`config:=./hands-lab.generated.yaml`。详见[输出规则](discovery.md)。
+
+跨后端使用对应高级模板生成，例：`discover:=true discovery_config:=/实际路径/discovery-pcan-fd.yaml output:=./hands-pcan.yaml`。
 
 模板固定了明确的通道范围；使用 MiniCANFD 自动枚举时，省略全局通道筛选和 Linux 布局，
 规则见[连接说明](manual_connection.md#minicanfd)。启动失败见[发现与部署排障](discovery_troubleshooting.md)。

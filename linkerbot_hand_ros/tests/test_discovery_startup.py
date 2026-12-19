@@ -1,6 +1,7 @@
 """Discovery factories, persisted bindings and real ROS lifecycle integration."""
 
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -520,8 +521,7 @@ def test_output_race_does_not_overwrite_file_or_leave_temporaries(tmp_path):
         save_deployment(path, Deployment(DiscoveryConfig(), (), True))
     assert path.read_text() == "user data"
     assert list(tmp_path.iterdir()) == [path]
-    with pytest.raises(ValidationError, match="already exists"):
-        output_path(str(path))
+    assert output_path(str(path)) == path
 
 
 @pytest.mark.parametrize(
@@ -546,13 +546,15 @@ def test_deployment_schema_validation(tmp_path, field, value):
         load_deployment(path)
 
 
-def test_existing_output_is_rejected_before_any_scan(tmp_path, monkeypatch):
+@pytest.fixture
+def multi_output(tmp_path, monkeypatch):
     import linkerbot_hand_ros.discovery_deployment as module
 
-    scan = Mock(side_effect=AssertionError("scan must not run"))
+    both = _report(_candidate(), _candidate("O6", HandSide.RIGHT, "can1"))
+    scan = Mock(return_value=both)
     monkeypatch.setattr(module, "discover_hands", scan)
-    path = tmp_path / "hands.yaml"
-    path.write_text("user data")
+    path = tmp_path / "hand configs" / "hands.yaml"
+    path.parent.mkdir()
     rclpy.init()
     container = MultiHandContainerNode(
         parameter_overrides=[
@@ -561,43 +563,149 @@ def test_existing_output_is_rejected_before_any_scan(tmp_path, monkeypatch):
         ]
     )
     try:
-        with pytest.raises(ValidationError, match="already exists"):
-            prepare_discovery_startup(container)
+        monkeypatch.setattr(container, "get_logger", Mock())
+        yield container, path, scan
     finally:
         container.destroy_node()
         rclpy.try_shutdown()
+
+
+def test_rediscovery_preserves_equivalent_output_with_comments(multi_output):
+    container, path, scan = multi_output
+    config, _ = prepare_discovery_startup(container)
+    original = b"# operator notes\n" + path.read_bytes()
+    path.write_bytes(original)
+    os.utime(path, (1, 1))
+
+    assert prepare_discovery_startup(container)[0] == config
+    assert scan.call_count == 2
+    assert path.read_bytes() == original
+    assert path.stat().st_mtime == 1
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_rediscovery_backs_up_each_changed_deployment_verbatim(multi_output):
+    container, path, scan = multi_output
+    _save_one(path.parent)
+    original = b"# keep this\r\n" + path.read_bytes()
+    path.write_bytes(original)
+    config, _ = prepare_discovery_startup(container)
+    assert config.device_namespaces == ("/l6l", "/o6r")
+    assert load_deployment(path).discovery.channels == ("can0", "can1")
+    updated = path.read_bytes()
+
+    scan.return_value = _report(_candidate(channel="can2"))
+    prepare_discovery_startup(container)
+    assert load_deployment(path).discovery.channels == ("can2",)
+    assert (path.parent / "hands.yaml.bak").read_bytes() == original
+    assert (path.parent / "hands.yaml.bak.1").read_bytes() == updated
+
+
+@pytest.mark.parametrize(
+    "original,collision",
+    [(b"schema: other\nversion: 1\n", False), (b"invalid: [", True)],
+)
+def test_invalid_output_is_preserved_and_generated_config_reused(
+    multi_output, original, collision
+):
+    container, path, _ = multi_output
+    path.write_bytes(original)
+    generated = path.parent / "hands.generated.yaml"
+    if collision:
+        generated.write_bytes(b"unrelated data")
+    target = path.parent / "hands.generated-1.yaml" if collision else generated
+    config, _ = prepare_discovery_startup(container)
+    saved = load_deployment(target)
+    assert tuple(h.namespace for h in saved.hands) == config.device_namespaces
+    warnings = [call.args[0] for call in container.get_logger().warning.call_args_list]
+    assert any(str(path) in msg and str(target) in msg for msg in warnings)
+    command = next(msg for msg in warnings if "config:=" in msg)
+    assert shlex.split(command) == [
+        "ros2",
+        "launch",
+        "linkerbot_hand_ros",
+        "multi_hand.launch.py",
+        f"config:={target}",
+    ]
+
+    os.utime(target, (1, 1))
+    prepare_discovery_startup(container)
+    assert path.read_bytes() == original
+    assert target.stat().st_mtime == 1
+    assert set(path.parent.iterdir()) == {path, generated, target}
+    if collision:
+        assert generated.read_bytes() == b"unrelated data"
+
+
+def test_failed_rediscovery_keeps_the_previous_output(multi_output):
+    container, path, scan = multi_output
+    _save_one(path.parent)
+    original = path.read_bytes()
+    scan.return_value = _report()
+    with pytest.raises(ValidationError, match="no verified hands"):
+        prepare_discovery_startup(container)
+    assert path.read_bytes() == original
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_output_symlink_is_rejected_before_any_scan(multi_output):
+    container, path, scan = multi_output
+    target = path.parent / "user.yaml"
+    target.write_text("user data")
+    path.symlink_to(target)
+    with pytest.raises(ValidationError):
+        prepare_discovery_startup(container)
     scan.assert_not_called()
+    assert path.is_symlink() and target.read_text() == "user data"
 
 
-def test_required_write_failure_never_constructs_a_device(tmp_path, monkeypatch):
-    import linkerbot_hand_ros.discovery_deployment as discovery
+def test_rediscovery_does_not_overwrite_an_edit_during_scan(multi_output):
+    container, path, scan = multi_output
+    _save_one(path.parent)
+    edited = b"# concurrent edit\n" + path.read_bytes()
+
+    def edit_during_scan(_):
+        path.write_bytes(edited)
+        return scan.return_value
+
+    scan.side_effect = edit_during_scan
+    with pytest.raises(ValidationError, match="changed"):
+        prepare_discovery_startup(container)
+    assert path.read_bytes() == edited
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_failed_replacement_has_a_backup_and_keeps_the_original(
+    multi_output, monkeypatch
+):
+    container, path, _ = multi_output
+    _save_one(path.parent)
+    original = path.read_bytes()
+    backup = path.parent / "hands.yaml.bak"
+    monkeypatch.setattr(os, "replace", Mock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        prepare_discovery_startup(container)
+    assert path.read_bytes() == original
+    assert backup.read_bytes() == original
+    assert set(path.parent.iterdir()) == {path, backup}
+
+
+def test_required_write_failure_never_constructs_a_device(multi_output, monkeypatch):
     import linkerbot_hand_ros.multi_device as multi
 
+    container, path, scan = multi_output
     factory = Mock(side_effect=FakeTransport)
-    monkeypatch.setattr(
-        discovery, "discover_hands", lambda _: _report(_candidate(factory=factory))
-    )
+    scan.return_value = _report(_candidate(factory=factory))
     monkeypatch.setattr(
         multi, "save_deployment", Mock(side_effect=OSError("disk full"))
     )
-    rclpy.init()
-    container = MultiHandContainerNode(
-        parameter_overrides=[
-            Parameter("discovery_mode", value="multi"),
-            Parameter("discovery_output", value=str(tmp_path / "hands.yaml")),
-        ]
-    )
-    try:
-        with pytest.raises(OSError, match="disk full"):
-            prepare_discovery_startup(container)
-        factory.assert_not_called()
-        assert not list(tmp_path.iterdir())
-        assert not container.set_parameters_atomically(
-            [Parameter("discovery_mode", value="single")]
-        ).successful
-    finally:
-        container.destroy_node()
-        rclpy.try_shutdown()
+    with pytest.raises(OSError, match="disk full"):
+        prepare_discovery_startup(container)
+    factory.assert_not_called()
+    assert not list(path.parent.iterdir())
+    assert not container.set_parameters_atomically(
+        [Parameter("discovery_mode", value="single")]
+    ).successful
 
 
 def test_partial_endpoint_on_selected_channel_blocks_multi_startup():

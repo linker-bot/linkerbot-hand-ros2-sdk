@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -20,6 +21,7 @@ from .discovery_deployment import (
     deployment_from_selection,
     load_deployment,
     output_path,
+    output_revision,
     save_deployment,
     select_hands,
 )
@@ -249,6 +251,7 @@ def prepare_discovery_startup(
         raise ValueError("autostart override must be true or false")
     deployment = None
     target = None
+    previous = None
     if mode == "file":
         deployment = load_deployment(read("deployment_config"))
         config = deployment.discovery
@@ -257,8 +260,8 @@ def prepare_discovery_startup(
         config = parse_discovery_config(json_mapping(read("discovery_config_json")))
         autostart = True
         if mode == "multi":
-            # Refuse existing output before accessing any adapters.
             target = output_path(read("discovery_output"))
+            previous = output_revision(target)
     if override:
         autostart = override == "true"
     selected = select_hands(
@@ -271,8 +274,27 @@ def prepare_discovery_startup(
         debug=container.get_logger().debug,
     )
     if target is not None:
-        save_deployment(target, deployment_from_selection(config, selected, autostart))
-        container.get_logger().info(f"configuration saved: {target}")
+        saved = save_deployment(
+            target,
+            deployment_from_selection(config, selected, autostart),
+            previous=previous,
+        )
+        logger = container.get_logger()
+        reuse = "ros2 launch linkerbot_hand_ros multi_hand.launch.py " + shlex.quote(
+            f"config:={saved.path}"
+        )
+        if saved.path != target:
+            logger.warning(
+                f"Kept {target}: not a valid discovery deployment. "
+                f"Using {saved.path} for the discovered hands. To reuse it next time:"
+            )
+            logger.warning(reuse)
+        else:
+            if saved.backup:
+                logger.info(f"previous configuration backed up: {saved.backup}")
+            action = "unchanged" if saved.unchanged else "saved"
+            logger.info(f"configuration {action}: {saved.path}")
+            logger.info(f"To reuse this configuration next time: {reuse}")
     return MultiDeviceConfiguration(
         tuple(hand.binding.namespace for hand in selected), autostart
     ), selected

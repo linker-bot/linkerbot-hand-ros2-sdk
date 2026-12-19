@@ -23,7 +23,7 @@ ros2 launch linkerbot_hand_ros hand.launch.py \
 # 唯一已验证单手，保持 /linkerbot_hand
 ros2 launch linkerbot_hand_ros hand.launch.py discover:=true
 
-# 范围内全部已验证设备，保存 ./hands.yaml 后组激活
+# 发现范围内全部已验证设备，保存部署文件后整组激活
 ros2 launch linkerbot_hand_ros multi_hand.launch.py discover:=true
 ```
 
@@ -54,19 +54,30 @@ PARTIAL 和后端失败单独显示。所选通道有多个响应端点、绑定
 未完成时拒绝启动；任一所选节点激活失败，现有容器对整组回滚。
 发现模式启动失败时，launch 返回非零退出码，便于脚本识别。
 
-## 保存后直接复用
+## 重新发现或复用固定角色
 
 ```bash
 ros2 launch linkerbot_hand_ros multi_hand.launch.py \
   discover:=true channels:=can0,can1 output:=./hands-lab.yaml
 
-# 先失活、cleanup 并退出第一个 launch，再复用文件。
+# 先失活、cleanup 并退出第一个 launch。复用时以日志打印的路径为准。
 ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=./hands-lab.yaml
 ```
 
-默认输出是执行 launch 时工作目录的 `hands.yaml`，打印绝对路径。
-已有文件在扫描前拒绝；文件原子写出，即使扫描期间别的进程先创建同名文件也不覆盖。
-必需写出失败时不激活。保存与激活分别报告：保存后激活仍可能失败，文件会保留。
+`discover:=true` 每次启动都会重新扫描，即使 `output` 指向已有文件。
+默认路径 `./hands.yaml` 和显式指定的路径遵循相同规则：
+
+| 扫描前的输出路径 | 处理方式 |
+|---|---|
+| 文件不存在 | 原子创建新文件。 |
+| 有效部署，设置和绑定相同 | 直接复用，不重写。 |
+| 有效部署，设置或绑定不同 | 先将原文备份到 `hands.yaml.bak`（重名时依次使用 `hands.yaml.bak.1` 等），再原子替换部署文件。 |
+| 其他普通文件 | 保留原件，另存到 `hands.generated.yaml`、`hands.generated-1.yaml` 等；若已有相同的发现结果则复用。 |
+
+日志会打印实际文件的绝对路径和可复制的 `config:=` 启动命令。
+要保留手动编辑的角色和参数，请用这条命令只读加载部署文件。
+输出路径是目录或符号链接时拒绝写入，扫描期间其他进程创建或修改的文件也不会被覆盖。
+保存失败时不激活；保存后若激活失败，文件仍保留。
 
 `config` 同时识别 ROS 参数 YAML 和发现部署 YAML。发现部署文件包含
 `schema: linkerbot_hand_ros.discovery`、`version: 1`、`autostart`、`discovery`，以及
