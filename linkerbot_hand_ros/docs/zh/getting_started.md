@@ -48,7 +48,7 @@
 ## 补充说明
 
 - [故障排查](troubleshooting.md)：定位安装、连接、状态和控制问题。
-- [更新 SDK 与 ROS](update.md)：更新源码、重建消息和驱动。
+- [更新 SDK 与 ROS](update.md)：升级 SDK、更新 ROS 源码并重建消息和驱动。
 - [频率测试](frequency_benchmark.md)：区分命令发送、设备采样和 ROS 接收频率。
 
 [English](../getting_started.md)

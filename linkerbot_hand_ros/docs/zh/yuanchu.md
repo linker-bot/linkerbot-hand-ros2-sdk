@@ -1,6 +1,6 @@
 # O30 触觉：元触、TASHAN 与 JZG
 
-ROS 驱动复用 Python SDK 的传感器描述符和轮询。在 ROS 节点和构建工具使用的 Python 环境中安装配套的 `linkerbot-hand`、`linkerbot-transport`。修改消息后请重新构建所有使用这些消息的包。使用 MiniCANFD 时，厂商库配置见 [MiniCANFD 连接说明](./manual_connection.md#minicanfd)。
+ROS 驱动复用 Python SDK 的传感器描述符和轮询。按[快速开始](quick_start.md)在 ROS 节点和构建工具使用的同一 Python 环境中安装 `linkerbot-hand`。修改消息后请重新构建所有使用这些消息的包。使用 MiniCANFD 时，厂商库配置见 [MiniCANFD 连接说明](./manual_connection.md#minicanfd)。
 
 ## 首次构建与启动
 

@@ -278,34 +278,25 @@ def test_rosdep_instructions_fail_on_unresolved_dependencies() -> None:
         assert all(" -r " not in command for command in commands)
 
 
-def test_sdk_install_instructions_use_main_sources() -> None:
-    documentation = tuple(
-        PACKAGE_ROOT / "docs" / language / "quick_start.md" for language in ("", "zh")
-    )
-
-    for path in documentation:
-        source = path.read_text(encoding="utf-8")
-        commands = source.replace("\\\n", "")
-        for repository, directory in (
-            ("linkerbot-transport", "linkerbot-transport"),
-            ("linkerbot-hand-python-sdk", "linkerbot-hand"),
-        ):
-            assert re.search(
-                rf"git clone --branch main --depth 1\s+"
-                rf"https://github\.com/linker-bot/{repository}\.git\s+{directory}",
-                commands,
+def test_sdk_install_instructions_only_require_the_ros_checkout() -> None:
+    for language in ("", "zh"):
+        docs = PACKAGE_ROOT / "docs" / language
+        for name in ("quick_start.md", "update.md"):
+            path = docs / name
+            commands = path.read_text(encoding="utf-8").replace("\\\n", "")
+            assert (
+                "python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'" in commands
             ), path
-            update_path = path.with_name("update.md")
-            update_commands = update_path.read_text(encoding="utf-8").replace(
-                "\\\n", ""
-            )
-            assert re.search(
-                rf"git -C ~/linkerbot_deps/{directory} remote set-url origin\s+"
-                rf"https://github\.com/linker-bot/{repository}\.git",
-                update_commands,
-            ), update_path
-        assert "-e './linkerbot-transport[all]' -e ./linkerbot-hand" in source
-        assert not re.search(r"linkerbot-(?:hand|transport)(?:\[all\])?[<>=]", source)
+            assert "pip install -e " not in commands, path
+            clones = re.findall(r"^git clone .*", commands, re.MULTILINE)
+            if name == "quick_start.md":
+                assert len(clones) == 1, path
+                assert (
+                    "https://github.com/linker-bot/linkerbot-hand-ros2-sdk.git"
+                    in clones[0]
+                ), path
+            else:
+                assert not clones, path
 
 
 def test_python_and_ros_package_versions_match() -> None:

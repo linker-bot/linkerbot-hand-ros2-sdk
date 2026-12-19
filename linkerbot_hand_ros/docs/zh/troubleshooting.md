@@ -20,7 +20,7 @@ python -c 'import sys, linkerbot_hand; print(sys.executable); print(linkerbot_ha
 ```
 
 不要混用 ROS 发行版或其他 Python 环境。包缺失按[安装](getting_started.md)构建；
-SDK 路径错误或更新后 ROSIDL 类型不一致，按[更新](update.md)重装源码并一起重建消费者。
+SDK 路径错误或更新后 ROSIDL 类型不一致时，请按[更新指南](update.md)重装 SDK 并重建使用这些消息的包。
 
 ## DDS 崩溃或离线测试间歇超时
 

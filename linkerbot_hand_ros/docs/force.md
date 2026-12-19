@@ -1,6 +1,6 @@
 # Tactile data
 
-The latest SDK `main` exposes named tactile fields through `HandForceField` on
+The SDK exposes named tactile fields through `HandForceField` on
 `~/state/force_<field>`. ROS publishes SDK cache data; it does not add CAN queries.
 Build messages and consumers with consistent `main` ROSIDL definitions.
 

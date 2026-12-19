@@ -49,7 +49,7 @@ All models provide identity and capabilities, angles, speed settings, current an
 ## Further information
 
 - [Troubleshooting](troubleshooting.md): installation, connection, state and control problems.
-- [Update SDK and ROS](update.md): update sources and rebuild messages and driver.
+- [Update SDK and ROS](update.md): upgrade the SDK, pull ROS changes and rebuild messages and driver.
 - [Frequency benchmark](frequency_benchmark.md): distinguish command dispatch, device acquisition and ROS reception.
 
 [简体中文](zh/getting_started.md)

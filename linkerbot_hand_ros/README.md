@@ -3,14 +3,14 @@
 English | [简体中文](README_zh.md)
 
 Control L6, O6, L20Lite, L20, O20, L30 and O30 hands through ROS 2 topics and services.
-Each driver owns one `HandDevice`; the latest Hand Python `main` handles connection,
+Each driver owns one `HandDevice`; the Hand Python SDK handles connection,
 polling and command scheduling. Applications use ROS interfaces without opening CAN again.
 
 ## Quick start
 
 [Website manual overview](docs/getting_started.md)
 
-[Install and read the first angles](docs/quick_start.md): choose Humble or Jazzy, install sources,
+[Install and read the first angles](docs/quick_start.md): choose Humble or Jazzy, install the SDK with pip,
 build the packages and read device state.
 
 ## Connect a hand

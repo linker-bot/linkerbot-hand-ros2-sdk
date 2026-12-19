@@ -10,9 +10,10 @@ This repository contains three independently discoverable ROS 2 packages:
 
 ## Quick Start
 
-Use ROS 2 Humble on Ubuntu 22.04 or Jazzy on Ubuntu 24.04, with the latest `main`
-of Transport, Hand Python and this repository. Use the matching system Python
-and a separate workspace for each ROS distribution.
+Use ROS 2 Humble on Ubuntu 22.04 or Jazzy on Ubuntu 24.04. Use the matching
+system Python and a separate workspace for each ROS distribution.
+Clone only this repository. Installing `linkerbot-hand` with pip also installs
+Transport and the CAN, CAN FD and RS485 Python dependencies.
 
 1. [Install and build](linkerbot_hand_ros/docs/quick_start.md).
 2. [Prepare the adapter](linkerbot_hand_ros/docs/connection.md), then launch one hand:
@@ -30,7 +31,7 @@ and a separate workspace for each ROS distribution.
 [User manual](linkerbot_hand_ros/README.md) ·
 [Model guide](linkerbot_hand_ros/docs/models.md) ·
 [ROS API](linkerbot_hand_ros/docs/ros_api.md) ·
-[Update sources](linkerbot_hand_ros/docs/update.md)
+[Update the SDK and ROS](linkerbot_hand_ros/docs/update.md)
 
 Open the [Web console](linkerbot_hand_ros/docs/gui.md) with `ros2 launch linkerbot_hand_gui hand_gui.launch.py`.
 
