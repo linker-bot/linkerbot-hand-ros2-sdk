@@ -3,7 +3,20 @@
 from __future__ import annotations
 
 from diagnostic_msgs.msg import DiagnosticStatus, KeyValue
-from linkerbot_hand import ConnectionState, HealthStatus
+from linkerbot_hand import ConnectionState, HealthStatus, TransportMetrics
+
+
+def _transport_counters(transport: TransportMetrics) -> list[KeyValue]:
+    """Channel totals used by the Web console in both diagnostic modes."""
+    return [
+        _value("transport_tx_frames", transport.tx_frames),
+        _value("transport_rx_frames", transport.rx_frames),
+        _value("transport_tx_bytes", transport.tx_bytes),
+        _value("transport_rx_bytes", transport.rx_bytes),
+        _value("transport_dropped_frames", transport.dropped_frames),
+        _value("transport_route_misses", transport.route_misses),
+        _value("transport_bus_errors", transport.bus_errors),
+    ]
 
 
 def build_diagnostic_status(
@@ -34,9 +47,7 @@ def build_diagnostic_status(
             _value("identity_verified", health.identity_verified),
             _value("polling_active", health.polling_active),
             _value("consecutive_errors", health.consecutive_errors),
-            _value("transport_dropped_frames", health.transport.dropped_frames),
-            _value("transport_route_misses", health.transport.route_misses),
-            _value("transport_bus_errors", health.transport.bus_errors),
+            *_transport_counters(health.transport),
         ]
         if health.recent_error is not None and (
             health.consecutive_errors or any(c.paused for c in health.channels)
@@ -141,13 +152,7 @@ def _build_verbose_status(
         _value("transaction_p50_s", health.transaction_latency.p50_s),
         _value("transaction_p95_s", health.transaction_latency.p95_s),
         _value("transaction_p99_s", health.transaction_latency.p99_s),
-        _value("transport_tx_frames", health.transport.tx_frames),
-        _value("transport_rx_frames", health.transport.rx_frames),
-        _value("transport_tx_bytes", health.transport.tx_bytes),
-        _value("transport_rx_bytes", health.transport.rx_bytes),
-        _value("transport_dropped_frames", health.transport.dropped_frames),
-        _value("transport_route_misses", health.transport.route_misses),
-        _value("transport_bus_errors", health.transport.bus_errors),
+        *_transport_counters(health.transport),
         _value("transport_pending_tx", health.transport.pending_tx),
         _value("transport_pending_rx", health.transport.pending_rx),
         _value(

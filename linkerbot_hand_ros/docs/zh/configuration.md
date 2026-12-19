@@ -170,7 +170,9 @@ ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=/absolute/path/hands
 
 ## 精简诊断
 
-`diagnostics_verbose` 默认 false，可动态设置。默认只给通信健康、启用/暂停/出错的轮询通道频率及超时、设备故障摘要和异常关节；正常关节不逐项列出。完整帧/字节、命令历史计数、采样年龄等调试计数按需启用：
+`diagnostics_verbose` 默认 false，可动态设置。精简诊断包含通信健康、启用/暂停/出错的轮询通道频率及超时、设备故障摘要和异常关节。Web「通信诊断」默认显示收发帧数和收发字节数。这些累计值来自 SDK 缓存，按传输通道统计，共用通道的设备共享计数，不增加设备查询。
+
+如需查看传输队列、命令历史计数、采样年龄等详细信息，可启用详细诊断：
 
 ```bash
 ros2 param set /linkerbot_hand diagnostics_verbose true

@@ -77,20 +77,32 @@ def test_removal_unblocks_parameter_wait_without_waiting_for_executor():
 
 
 def test_diagnostics_are_routed_to_exact_driver_endpoint_only():
+    from dataclasses import replace
+
+    from diagnostic_msgs.msg import DiagnosticArray
+    from linkerbot_hand import HealthStatus, TransportMetrics
     from linkerbot_hand_gui.store import StateStore
+    from linkerbot_hand_ros.diagnostics import build_diagnostic_status
 
     store = StateStore()
     a = store.add("/left/hand", None)
     b = store.add("/right/hand", None)
     bridge = SimpleNamespace(store=store, bindings={a.name: None, b.name: None})
-    status = SimpleNamespace(
-        name="/left/hand: hand_driver",
-        level=0,
-        message="operational",
-        values=[SimpleNamespace(key="transport_tx_frames", value="123")],
+    # Use the driver's default payload, not a hand-crafted verbose message.
+    counters = TransportMetrics(tx_frames=123, rx_frames=97, tx_bytes=984, rx_bytes=582)
+    status = build_diagnostic_status(
+        node_name=a.name,
+        model="L6",
+        active=True,
+        health=replace(HealthStatus.initial(), transport=counters),
     )
-    RosBridge._diagnostics(bridge, SimpleNamespace(status=[status]))
-    assert a.diagnostics["values"]["transport_tx_frames"] == "123"
+    RosBridge._diagnostics(bridge, DiagnosticArray(status=[status]))
+    values = store.snapshot("observer")[0]["diagnostics"]["values"]
+    assert values["transport_tx_frames"] == "123"
+    assert values["transport_rx_frames"] == "97"
+    assert values["transport_tx_bytes"] == "984"
+    assert values["transport_rx_bytes"] == "582"
+    assert values["transport_bus_errors"] == "none"
     assert not b.diagnostics
 
 
