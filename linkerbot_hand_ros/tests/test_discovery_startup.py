@@ -245,7 +245,11 @@ def _candidate(
     provider="socketcan",
     factory=None,
 ):
-    declared = get_declared_capabilities(model, side=None if model == "L30" else side)
+    declared = get_declared_capabilities(
+        model,
+        side=None if model == "L30" else side,
+        protocol="modbus_rtu" if provider == "rs485" else None,
+    )
     caps = replace(declared, identity=replace(declared.identity, verified=True))
     wire = caps.transport.kind
     info = DeviceInfo(
@@ -264,18 +268,22 @@ def _candidate(
         provider,
         channel,
         wire,
-        1_000_000,
+        caps.transport.nominal_bitrate,
         5_000_000 if wire is TransportKind.CAN_FD else None,
     )
     return DiscoveryCandidate(
         channel=discovered,
         wire_protocol=wire,
         address=DiscoveryAddress(
-            "o30_hop_endpoint" if model == "O30" else "test_endpoint",
-            0x17,
-            0x417 if model == "O30" else 0x18,
+            "modbus_rtu"
+            if provider == "rs485"
+            else "o30_hop_endpoint"
+            if model == "O30"
+            else "test_endpoint",
+            40 if provider == "rs485" else 0x17,
+            40 if provider == "rs485" else 0x417 if model == "O30" else 0x18,
             model in {"L30", "O20"},
-            node_id=13 if model == "L30" else None,
+            node_id=40 if provider == "rs485" else 13 if model == "L30" else None,
         ),
         status=DiscoveryStatus.VERIFIED,
         identity=DiscoveryIdentity(
@@ -288,7 +296,7 @@ def _candidate(
             provider,
             channel,
             wire,
-            1_000_000,
+            discovered.nominal_bitrate,
             discovered.data_bitrate,
             factory or FakeTransport,
             (provider, channel),

@@ -160,3 +160,8 @@
 @container (min-width: 900px) {
   .device-details dl.device-info-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+.joint-header { flex-wrap: wrap; padding-block: 6px; gap: 6px 10px; }
+.joint-header h2 { white-space: nowrap; }
+.joint-header .muted { margin-left: 0; }
+.hand-poses { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; }
+.hand-poses .button { min-height: 32px; padding: 4px 12px; }

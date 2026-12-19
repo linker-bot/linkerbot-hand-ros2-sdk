@@ -24,56 +24,75 @@ from rclpy.executors import (
     SingleThreadedExecutor,
     await_or_execute,
 )
-from rclpy.node import Node
+from rclpy.node import Node, NodeNameNonExistentError
 from rclpy.parameter import Parameter
 from rclpy.subscription import Subscription
+from sensor_msgs.msg import JointState
 
 from linkerbot_hand_gui.store import MAX_DEVICES, StateStore
+from linkerbot_hand_msgs import msg as ros_messages
+from linkerbot_hand_msgs import srv as ros_services
 from linkerbot_hand_msgs.msg import (
+    HandCommandStatusBatch,
     HandDeviceInfo,
     HandForceField,
     HandJointState,
+    HandStallProtectionState,
     HandStateTelemetry,
 )
-from linkerbot_hand_msgs.srv import ConfigureCAN, GetDeviceInfo, SubmitCommand
+from linkerbot_hand_msgs.srv import (
+    ConfigureCAN,
+    GetDeviceInfo,
+    SetRawValues,
+    SubmitCommand,
+)
 
+from .driver_catalog import SERVICES, driver_interfaces
+from .polling import (
+    FORCE_FIELDS,
+    FORCE_RATES,
+    RATE_STREAMS,
+    check_force_rates,
+    checked_rates,
+    mark_resumed_samples,
+    shortcut_rates,
+)
+from .poses import pose_unavailable
 from .wire import to_wire
 
-_FORCE_FIELDS = (
-    "fn",
-    "fns",
-    "ft",
-    "fts",
-    "fd",
-    "fds",
-    "px",
-    "xyz",
-    "xs",
-    "ys",
-    "zs",
-    "t",
-    "x",
-    "y",
-    "z",
-)
-_VECTOR_RATES = tuple(
-    f"force_{name}_hz" for name in ("xyz", "xs", "ys", "zs", "t", "x", "y", "z")
-)
 _ECHO_PARAMETERS = ("angle_echo_test", "command_rate_hz")
-_PARAMETERS = (
-    "transport_json",
-    "protocol",
-    "angles_hz",
-    "force_hz",
-    *(f"force_{name}_hz" for name in _FORCE_FIELDS),
-)
+_PARAMETERS = ("transport_json", "protocol", *RATE_STREAMS)
 _STREAMS = (
     (HandDeviceInfo, "device_info", "device_info", METADATA_QOS),
     (HandJointState, "state/angles", "angles", STATE_QOS),
+    (JointState, "joint_states", "joint_states", STATE_QOS),
+    (
+        HandStallProtectionState,
+        "state/stall_protection",
+        "stall_protection",
+        METADATA_QOS,
+    ),
     *(
         (HandStateTelemetry, f"state/{name}", name, STATE_QOS)
-        for name in ("measured_speeds", "currents", "temperatures")
+        for name in (
+            "measured_speeds",
+            "currents",
+            "torques",
+            "temperatures",
+            "voltages",
+        )
     ),
+)
+if hasattr(ros_messages, "HandFaultState"):
+    _STREAMS += ((ros_messages.HandFaultState, "state/faults", "faults", STATE_QOS),)
+
+_ACK_TIMEOUT_S = 2.0
+_STATUS_TIMEOUT_S = 30.0
+_MAX_PENDING = 64
+
+_OBSERVED_TOPICS = (
+    *((kind, suffix, name) for kind, suffix, name, _ in _STREAMS),
+    (HandCommandStatusBatch, "command/status", "status"),
 )
 
 
@@ -82,19 +101,31 @@ def remember_rates(saved, current):
 
     A positive-only union would resurrect fields disabled by another ROS client.
     """
-    for group in (
-        ("angles_hz",),
-        tuple(k for k in _PARAMETERS if k.startswith("force")),
-    ):
+    for group in (("angles_hz",), FORCE_RATES):
         if any(current.get(k, 0) > 0 for k in group):
             for key in group:
                 saved[key] = current.get(key, 0.0)
 
 
+def _resume_rates(saved, current):
+    """Only offer shortcuts that can actually restore a declared parameter."""
+    return {
+        "angles_resume_hz": (
+            saved.get("angles_hz", 50.0) if "angles_hz" in current else 0.0
+        ),
+        "force_resume_hz": max(
+            (saved[k] for k in FORCE_RATES if k in current and k in saved),
+            default=30.0 if "force_hz" in current else 0.0,
+        ),
+    }
+
+
 class WebCommandClient(HandCommandClient):
-    """Web-only polling control delegates to the existing ROS parameter service."""
+    """Delegate web operations to clients owned by the ROS executor."""
 
     def _update_description(self, message, message_info):
+        if not self.binding.accepts_source("description", message_info):
+            return
         # DDS publication time is independent of ROS/simulation acquisition time.
         # The driver publishes its new connection description before state.
         if self._description is not None and (
@@ -104,8 +135,26 @@ class WebCommandClient(HandCommandClient):
         self.description_source_timestamp = message_info.get("source_timestamp", 0)
         super()._update_description(message)
 
+    def _update_status_batch(self, message, message_info):
+        if self.binding.accepts_source("status", message_info):
+            super()._update_status_batch(message)
+
+    def is_ready(self, semantic="angles"):
+        sources = self.binding.sources
+        return (
+            "status" in sources
+            and (semantic != "angles" or "angles" in sources)
+            and super().is_ready(semantic)
+        )
+
     def operate(self, action):
         return self.submit_operation(action)
+
+    def request_service(self, name, values=None):
+        return self.call_driver_service(name, values)
+
+    def force_set_angles(self, target):
+        return self.submit_forced_target(target)
 
     def set_polling(self, angles_enabled, force_enabled, **rates):
         return self.configure_polling(angles_enabled, force_enabled, **rates)
@@ -115,8 +164,20 @@ class WebCommandClient(HandCommandClient):
 
 
 @dataclass
+class PendingCommand:
+    sequence: int
+    driver_sequence: int
+    terminal: dict | None = None
+    require_ack: bool = False
+    deadline: float = field(
+        default_factory=lambda: time.monotonic() + _STATUS_TIMEOUT_S
+    )
+
+
+@dataclass
 class Binding:
     signature: str
+    sources: dict = field(default_factory=dict, init=False)
     operation_clients: dict = field(default_factory=dict, init=False)
     identity_client: object = field(default=None, init=False)
     identity_future: object = field(default=None, init=False)
@@ -129,8 +190,13 @@ class Binding:
     can_settings: object = field(default=None, init=False)
     operation_ids: dict = field(default_factory=dict, init=False)
     operation_cache: deque = field(default_factory=lambda: deque(maxlen=64), init=False)
-    operation_lock: object = field(default_factory=threading.Lock, init=False)
+    operation_lock: threading.Condition = field(
+        default_factory=threading.Condition, init=False
+    )
     operation_sequence: int = field(default=0, init=False)
+    operation_epoch: int = field(default=0, init=False)
+    command_ranges: dict = field(default_factory=dict, init=False)
+    channels: dict = field(default_factory=dict, init=False)
     client: HandCommandClient
     subscriptions: list = field(default_factory=list)
     force_subscriptions: dict = field(default_factory=dict)
@@ -147,6 +213,24 @@ class Binding:
     pending: object = None
     requested_at: float = 0.0
     absent_at: float | None = None
+
+    def accepts_source(self, name, info):
+        # Older rclpy versions lack per-sample publisher GIDs. Still require a
+        # single matching publisher in the last graph inspection.
+        expected = self.signature if name == "description" else self.sources.get(name)
+        gid = info.get("publisher_gid")
+        return (
+            self.absent_at is None
+            and expected is not None
+            and (gid is None or bytes(gid).hex() == expected)
+        )
+
+    def reset_operations(self):
+        with self.operation_lock:
+            self.operation_epoch += 1
+            self.operation_ids.clear()
+            self.operation_cache.clear()
+            self.operation_lock.notify_all()
 
 
 class RosBridge(Node):
@@ -222,7 +306,11 @@ class RosBridge(Node):
                 continue
             endpoint = endpoints[0]
             owner = f"{endpoint.node_namespace.rstrip('/')}/{endpoint.node_name}"
-            if owner == root:
+            if (
+                owner == root
+                and endpoint.topic_type
+                == "linkerbot_hand_msgs/msg/HandDeviceDescription"
+            ):
                 available[root] = bytes(endpoint.endpoint_gid).hex()
         for root, binding in list(self.bindings.items()):
             signature = available.get(root)
@@ -234,6 +322,9 @@ class RosBridge(Node):
                         # A different publisher GID removes the whole binding.
                         self.store.invalidate(device, preserve_identity=True)
                     device.present = False
+                binding.reset_operations()
+                binding.sources = {}
+                _cancel_identity_request(binding)
                 binding.absent_at = binding.absent_at or time.monotonic()
                 if time.monotonic() - binding.absent_at >= 2.0:
                     self._remove(root)
@@ -244,19 +335,109 @@ class RosBridge(Node):
                 with self.store.lock:
                     self.store.devices[root].present = True
                 self._read_parameters(root, binding)
-                self._refresh_identity(root, binding)
         for root, signature in sorted(available.items()):
             if root not in self.bindings and len(self.bindings) < MAX_DEVICES:
                 self._add(root, signature)
             if root in self.bindings:
-                self._refresh_force_streams(root, self.bindings[root], graph)
+                binding = self.bindings[root]
+                self._refresh_force_streams(root, binding, graph)
+                self._refresh_interfaces(root, binding)
+                self._expire_operations(root, binding)
+                if binding.state_generation is not None:
+                    self._refresh_identity(root, binding)
+
+    def _refresh_interfaces(self, root, binding):
+        namespace, _, node = root.rpartition("/")
+        owner = (node, namespace or "/")
+        try:
+            servers = dict(self.get_service_names_and_types_by_node(*owner))
+            publishers = dict(self.get_publisher_names_and_types_by_node(*owner))
+            subscribers = dict(self.get_subscriber_names_and_types_by_node(*owner))
+        except NodeNameNonExistentError:
+            servers, publishers, subscribers = {}, {}, {}
+        # Inspect only endpoints the named node advertises, once per graph
+        # tick. High-rate callbacks compare cached GIDs without querying DDS.
+        sources = {}
+        for kind, suffix, name in _OBSERVED_TOPICS:
+            path = f"{root}/{suffix}"
+            if path not in publishers:
+                continue
+            endpoints = self.get_publishers_info_by_topic(path)
+            expected = f"{kind.__module__.split('.')[0]}/msg/{kind.__name__}"
+            if (
+                len(endpoints) != 1
+                or endpoints[0].topic_type != expected
+                or (endpoints[0].node_name, endpoints[0].node_namespace) != owner
+            ):
+                publishers.pop(path)
+                continue
+            sources[name] = bytes(endpoints[0].endpoint_gid).hex()
+        lost = {
+            name for name, gid in binding.sources.items() if sources.get(name) != gid
+        }
+        binding.sources = sources
+        if lost.intersection(("status", "angles")):
+            binding.reset_operations()
+        with self.store.lock:
+            device = self.store.devices[root]
+            if "angles" in lost or "status" in lost:
+                self.store.invalidate(device, preserve_identity=True)
+            for name in lost:
+                if name != "device_info" or binding.identity_generation is None:
+                    device.samples.pop(name, None)
+            if device.description is None:
+                return
+            info = device.samples.get("device_info")
+            description = device.description or {}
+            identity = (
+                info.payload
+                if info
+                and info.identity_generation == description.get("connection_generation")
+                else {}
+            )
+        interfaces = driver_interfaces(
+            root,
+            binding,
+            description,
+            identity,
+            _STREAMS,
+            publishers,
+            subscribers,
+            servers,
+        )
+        for name in tuple(interfaces["services"]):
+            path = f"{root}/{name}"
+            needs_status = (
+                SERVICES[name] in (SetRawValues, SubmitCommand)
+                or name == "force_set_angles"
+            )
+            if (
+                (needs_status and "status" not in sources)
+                or (name == "force_set_angles" and "angles" not in sources)
+                or (hasattr(self, "count_services") and self.count_services(path) != 1)
+            ):
+                interfaces["services"].remove(name)
+                if SERVICES[name] is SetRawValues:
+                    interfaces["writers"].pop(name[4:], None)
+                continue
+            if (
+                name not in ("get_device_info", "can_configuration")
+                and name not in binding.operation_clients
+            ):
+                binding.operation_clients[name] = self.create_client(
+                    SERVICES[name], path
+                )
+        with self.store.lock:
+            if "status" not in sources:
+                interfaces["writers"] = {}
+            device.interfaces = interfaces
 
     def _refresh_force_streams(self, root, binding, graph):
         with self.store.lock:
             description = self.store.devices[root].description or {}
             current_schema = bool(description.get("joints"))
         incompatible = set()
-        for name in _FORCE_FIELDS:
+        for name in FORCE_FIELDS:
             stream = f"force_{name}"
             topic = f"{root}/state/{stream}"
             endpoints = (
@@ -297,6 +478,14 @@ class RosBridge(Node):
 
     def _receiver(self, root, binding, stream):
         def receive(message, message_info):
+            if stream.startswith("force_"):
+                if (
+                    binding.absent_at is not None
+                    or stream not in binding.force_subscriptions
+                ):
+                    return
+            elif not binding.accepts_source(stream, message_info):
+                return
             if self.bindings.get(root) is binding:
                 observed_at = self.store.clock()
                 received_ros = self.get_clock().now().nanoseconds * 1e-9
@@ -347,8 +536,12 @@ class RosBridge(Node):
 
     def _refresh_identity(self, root, binding):
         with self.store.lock:
-            description = self.store.devices[root].description
-            if description is None:
+            device = self.store.devices[root]
+            description = device.description
+            if description is None or "get_device_info" not in device.interfaces.get(
+                "services", ()
+            ):
+                _cancel_identity_request(binding)
                 return
             generation = description["connection_generation"]
         if binding.identity_future is not None:
@@ -392,6 +585,7 @@ class RosBridge(Node):
                 if (
                     description is None
                     or description["connection_generation"] != generation
+                    or binding.identity_generation == generation
                 ):
                     return
                 self.store.static_identity(
@@ -414,18 +608,19 @@ class RosBridge(Node):
                     binding.state_generation != generation
                     or binding.state_source_floor is None
                 ):
+                    if binding.state_generation != generation:
+                        binding.reset_operations()
                     binding.state_generation = generation
                     stamp = client.description_source_timestamp
                     binding.state_source_floor = stamp if stamp > 0 else None
+                binding.command_ranges = {
+                    cmd.semantic: to_wire(cmd.raw_ranges) for cmd in message.commands
+                }
+                binding.channels = {
+                    stream.semantic: list(stream.channel_names)
+                    for stream in message.streams
+                }
                 self.store.description(root, _web_description(message))
-                for action in ("enable", "disable"):
-                    if (
-                        getattr(message, action, False)
-                        and action not in binding.operation_clients
-                    ):
-                        binding.operation_clients[action] = self.create_client(
-                            SubmitCommand, f"{root}/{action}"
-                        )
 
         def statuses(message):
             if self.bindings.get(root) is binding:
@@ -435,13 +630,14 @@ class RosBridge(Node):
             self,
             root,
             status_capacity=64,
-            command_semantics=("angles",),
             on_description=description,
             on_status_batch=statuses,
         )
         binding = Binding(signature, client)
+        client.binding = binding
 
         def configure_can(action, mode, brs, save, serial):
+            self._require_service(root, binding, "can_configuration")
             response = self._call_parameters(
                 binding,
                 binding.can_settings,
@@ -457,6 +653,12 @@ class RosBridge(Node):
         client.configure_can = configure_can
         client.submit_operation = lambda action: self._operate_device(
             root, binding, action
+        )
+        client.call_driver_service = lambda name, values: self._request_service(
+            root, binding, name, values
+        )
+        client.submit_forced_target = lambda target: self._force_set_angles(
+            root, binding, target
         )
         client.configure_polling = lambda angles, force, **rates: self._set_polling(
             root, binding, angles, force, **rates
@@ -503,44 +705,189 @@ class RosBridge(Node):
 
     def _operation_statuses(self, root, binding, statuses):
         with binding.operation_lock:
-            binding.operation_cache.extend(statuses)
+            binding.operation_cache.extend(
+                s for s in statuses if str(s["client_id"]) == "0"
+            )
             self._record_operation_statuses(root, binding, statuses)
+
+    def _unconfirmed(self, root, binding, key, reason):
+        # Stage zero is a local tracking outcome, never a ROS command stage.
+        pending = binding.operation_ids.pop(key)
+        self.store.command_status(
+            root,
+            [
+                {
+                    "client_id": str(binding.client.client_id),
+                    "user_sequence": str(pending.sequence),
+                    "command_id": key,
+                    "stage": 0,
+                    "error_code": "unconfirmed",
+                    "error_message": reason,
+                    "sent_frames": 0,
+                }
+            ],
+        )
+
+    def _expire_operations(self, root, binding):
+        with binding.operation_lock:
+            now = time.monotonic()
+            for key, pending in list(binding.operation_ids.items()):
+                # Forced targets have their own shorter synchronous ACK deadline.
+                if not pending.require_ack and now >= pending.deadline:
+                    self._unconfirmed(
+                        root, binding, key, "未收到最终状态，请核对设备反馈"
+                    )
 
     def _record_operation_statuses(self, root, binding, statuses):
         # Caller holds operation_lock through mapping and publication.
         mapped = []
         for status in statuses:
-            sequence = binding.operation_ids.get(str(status["command_id"]))
-            if sequence is not None and str(status.get("client_id", "0")) == "0":
-                mapped.append(
-                    {
-                        **status,
-                        "client_id": str(binding.client.client_id),
-                        "user_sequence": str(sequence),
-                    }
-                )
-                if status["stage"] in (3, 4, 5):
-                    binding.operation_ids.pop(str(status["command_id"]), None)
+            key = str(status["command_id"])
+            pending = binding.operation_ids.get(key)
+            if (
+                pending is None
+                or str(status["client_id"]) != "0"
+                or str(status["user_sequence"]) != str(pending.driver_sequence)
+            ):
+                continue
+            if (
+                pending.require_ack
+                and status["stage"] == 3
+                and status.get("ack_support") != 1
+            ):
+                status = {
+                    **status,
+                    "stage": 0,
+                    "transitions": [],
+                    "error_message": "驱动不支持 ACK 或未声明确认能力",
+                }
+            mapped.append(
+                {
+                    **status,
+                    "client_id": str(binding.client.client_id),
+                    "user_sequence": str(pending.sequence),
+                }
+            )
+            if status["stage"] in (0, 3, 4, 5) or (
+                status["stage"] == 2 and status.get("ack_support") == 0
+            ):
+                pending.terminal = status
+                binding.operation_ids.pop(key)
+                binding.operation_lock.notify_all()
         self.store.command_status(root, [*statuses, *mapped])
+
+    def _require_service(self, root, binding, name):
+        with self.store.lock:
+            device = self.store.devices.get(root)
+            if (
+                device is None
+                or device.client is not binding.client
+                or not device.present
+                or name not in device.interfaces.get("services", ())
+            ):
+                raise RuntimeError("当前设备未开放此服务")
+
+    def _request_service(self, root, binding, name, values):
+        kind = SERVICES.get(name)
+        if kind is None or name in (
+            "can_configuration",
+            "enable",
+            "disable",
+            "force_set_angles",
+        ):
+            raise ValueError("不支持的设备服务")
+        self._require_service(root, binding, name)
+        if kind is SetRawValues:
+            request = kind.Request(raw=[float(value) for value in values])
+        elif values is not None:
+            raise ValueError("该服务不接收原值")
+        elif kind is SubmitCommand:
+            request = kind.Request()
+        else:
+            generation = binding.state_generation
+            client = (
+                binding.identity_client
+                if kind is GetDeviceInfo
+                else binding.operation_clients[name]
+            )
+            result = to_wire(
+                self._call_parameters(binding, client, kind.Request(timeout_s=1.0))
+            )
+            if kind is GetDeviceInfo and result["success"]:
+                with self.store.lock:
+                    if (
+                        self.bindings.get(root) is not binding
+                        or generation != binding.state_generation
+                        or "get_device_info"
+                        not in self.store.devices[root].interfaces.get("services", ())
+                    ):
+                        raise RuntimeError("查询期间设备连接已变化")
+                    self.store.static_identity(
+                        root, result["info"], generation=generation
+                    )
+                    binding.identity_generation = str(generation)
+            return result
+        response, publication = self._submit_command(root, binding, name, request)
+        return {**to_wire(response), "user_sequence": str(publication.user_sequence)}
+
+    def _force_set_angles(self, root, binding, target):
+        self._require_service(root, binding, "force_set_angles")
+        request_type = ros_services.ForceSetAngles.Request
+        request = request_type(
+            representation=request_type.REPRESENTATION_RAW,
+            values=[float(value) for value in target],
+        )
+        _, publication = self._submit_command(
+            root, binding, "force_set_angles", request, require_ack=True
+        )
+        return publication
 
     def _operate_device(self, root, binding, action):
         if action not in ("enable", "disable"):
             raise ValueError("不支持的设备操作")
+        if binding.state_generation is not None:
+            self._require_service(root, binding, action)
+        _, publication = self._submit_command(
+            root, binding, action, SubmitCommand.Request()
+        )
+        return publication
+
+    def _submit_command(self, root, binding, action, request, *, require_ack=False):
+        self._expire_operations(root, binding)
         with binding.operation_lock:
-            if len(binding.operation_ids) >= 64:
+            if len(binding.operation_ids) >= _MAX_PENDING and action != "disable":
                 raise RuntimeError("设备操作状态尚未完成，请稍后操作")
+            epoch = binding.operation_epoch
+            # The store serializes service calls per device. Retain only statuses
+            # arriving during this call, never a reused ID from an older request.
+            binding.operation_cache.clear()
+            binding.operation_sequence += 1
+            sequence = 2**52 + binding.operation_sequence
+            if hasattr(request, "user_sequence"):
+                request.user_sequence = sequence
+            pending = PendingCommand(
+                sequence, getattr(request, "user_sequence", 0), require_ack=require_ack
+            )
         response = self._call_parameters(
-            binding, binding.operation_clients.get(action), SubmitCommand.Request()
+            binding, binding.operation_clients.get(action), request
         )
         if not response.accepted:
             raise RuntimeError(
                 response.message or response.error_code or "驱动拒绝设备操作"
             )
         with binding.operation_lock:
-            # A separate namespace from HandCommandClient's angle sequence.
-            binding.operation_sequence += 1
-            sequence = 2**52 + binding.operation_sequence
-            binding.operation_ids[str(response.command_id)] = sequence
+            if epoch != binding.operation_epoch or binding.closed:
+                raise RuntimeError("操作期间连接已变化，请核对状态；不会自动重发")
+            key = str(response.command_id)
+            # A full web history must not block a disable request.
+            if len(binding.operation_ids) >= _MAX_PENDING:
+                self._unconfirmed(
+                    root,
+                    binding,
+                    next(iter(binding.operation_ids)),
+                    "状态记录已满，请核对设备反馈",
+                )
+            binding.operation_ids[key] = pending
             cached = [
                 s
                 for s in binding.operation_cache
@@ -562,7 +909,38 @@ class RosBridge(Node):
             )
             if cached:
                 self._record_operation_statuses(root, binding, cached)
-        return SimpleNamespace(
+            if require_ack:
+                # The web worker waits; the ROS executor remains free to deliver
+                # either a terminal status or a change of connection.
+                binding.operation_lock.wait_for(
+                    lambda: (
+                        pending.terminal is not None or epoch != binding.operation_epoch
+                    ),
+                    timeout=_ACK_TIMEOUT_S,
+                )
+                if epoch != binding.operation_epoch or binding.closed:
+                    raise RuntimeError("等待确认期间连接已变化；不会自动重发")
+                status = pending.terminal
+                if status is None:
+                    self._unconfirmed(
+                        root, binding, key, "等待强制角度 ACK 超时，请核对设备反馈"
+                    )
+                    raise RuntimeError(
+                        "等待强制角度 ACK 超时，请核对状态；不会自动重发"
+                    )
+                if status["stage"] != 3:
+                    reason = status.get("error_message") or status.get("error_code")
+                    reason = (
+                        reason
+                        or {
+                            0: "确认状态无效",
+                            2: "不支持 ACK",
+                            4: "执行失败",
+                            5: "已被取代",
+                        }[status["stage"]]
+                    )
+                    raise RuntimeError(f"强制角度未确认：{reason}；不会自动重发")
+        return response, SimpleNamespace(
             client_id=binding.client.client_id, user_sequence=sequence
         )
 
@@ -591,10 +969,7 @@ class RosBridge(Node):
                 "discovered_backend",
                 "discovered_channel",
             )
-            if k not in _ECHO_PARAMETERS
-            or (binding.declared_parameters and k in binding.declared_parameters)
-            if k not in (*_VECTOR_RATES, "discovered_backend", "discovered_channel")
-            or (binding.declared_parameters and k in binding.declared_parameters)
+            if binding.declared_parameters and k in binding.declared_parameters
         ]
         request = (
             ListParameters.Request() if listing else GetParameters.Request(names=names)
@@ -614,6 +989,8 @@ class RosBridge(Node):
             values = {}
             result = future.result().values
             for name, value in zip(names, result):
+                if name in RATE_STREAMS and value.type not in (2, 3):
+                    continue
                 if value.type == 3:
                     values[name] = value.double_value
                 elif value.type == 2:
@@ -652,13 +1029,9 @@ class RosBridge(Node):
                     or revision != binding.settings_revision
                 ):
                     return
-                rate_names = [
-                    k
-                    for k in names
-                    if k.endswith("_hz") and (k not in _VECTOR_RATES or k in values)
-                ]
-                configurable = all(
-                    isinstance(values.get(k), (int, float))
+                rate_names = [k for k in names if k in RATE_STREAMS]
+                configurable = bool(rate_names) and all(
+                    type(values.get(k)) in (int, float)
                     and math.isfinite(values[k])
                     and values[k] >= 0
                     for k in rate_names
@@ -669,19 +1042,14 @@ class RosBridge(Node):
                     angle_echo_configurable="angle_echo_test" in values,
                     polling_configurable=configurable,
                     polling_uncertain=not configurable,
-                    angles_resume_hz=binding.resume_rates.get("angles_hz", 50.0),
-                    force_resume_hz=max(
-                        [
-                            v
-                            for k, v in binding.resume_rates.items()
-                            if k.startswith("force")
-                        ]
-                        or [30.0]
-                    ),
+                    **_resume_rates(binding.resume_rates, values),
                 )
                 with self.store.lock:
                     if self.bindings.get(root) is binding:
-                        self.store.devices[root].connection = values
+                        device = self.store.devices[root]
+                        if configurable:
+                            mark_resumed_samples(device, values)
+                        device.connection = values
 
         binding.pending.add_done_callback(complete)
 
@@ -712,7 +1080,7 @@ class RosBridge(Node):
             if binding.closed:
                 raise RuntimeError("设备连接已关闭")
             if client is None or not client.service_is_ready():
-                raise RuntimeError("ROS 参数服务尚未就绪")
+                raise RuntimeError("ROS 服务尚未就绪")
             future = client.call_async(request)
         done = threading.Event()
         future.add_done_callback(lambda _: done.set())
@@ -743,27 +1111,24 @@ class RosBridge(Node):
                 binding.settings_revision += 1
                 binding.settings_busy = False
 
-    def _apply_polling(self, binding, angles, force, *, angles_hz=None, force_hz=None):
+    def _apply_polling(
+        self, binding, angles, force, *, angles_hz=None, force_hz=None, rates=None
+    ):
         # Runs on a command worker, never on the ROS executor thread.
-        names = [
-            name
-            for name in _PARAMETERS
-            if (name == "angles_hz" or name.startswith("force"))
-            and (
-                name not in _VECTOR_RATES or name in (binding.declared_parameters or ())
-            )
-        ]
+        declared = binding.declared_parameters or ()
+        names = [name for name in RATE_STREAMS if name in declared]
         response = self._call_parameters(
             binding, binding.parameters, GetParameters.Request(names=names)
         )
-        if len(response.values) != len(names):
+        if not names or len(response.values) != len(names):
             raise RuntimeError("驱动返回的查询参数数量不匹配")
         current = {}
+        integers = set()
         for name, value in zip(names, response.values):
-            if value.type == 0 and name in _VECTOR_RATES:
-                continue
             if value.type not in (2, 3):
                 raise RuntimeError(f"驱动未提供查询参数: {name}")
+            if value.type == 2:
+                integers.add(name)
             current[name] = float(
                 value.double_value if value.type == 3 else value.integer_value
             )
@@ -772,47 +1137,39 @@ class RosBridge(Node):
         with binding.settings_lock:
             remember_rates(binding.resume_rates, current)
             saved = dict(binding.resume_rates)
-        if angles_hz is not None:
-            saved["angles_hz"] = angles_hz
-        if force_hz is not None:
-            for name in current:
-                if name.startswith("force"):
-                    saved[name] = 0.0
-            saved["force_hz"] = force_hz
-        rates = {"angles_hz": saved.get("angles_hz", 50.0) if angles else 0.0}
-        rates.update(
-            {
-                name: saved.get(name, 0.0) if force else 0.0
-                for name in current
-                if name.startswith("force")
-            }
-        )
-        if force and not any(v > 0 for k, v in rates.items() if k.startswith("force")):
-            rates["force_hz"] = 30.0
+        if rates is None:
+            rates = shortcut_rates(current, saved, angles, force, angles_hz, force_hz)
+        updates = checked_rates(rates, current)
+        plan = {**current, **updates}
+        check_force_rates(plan)
+        for name in integers.intersection(updates):
+            value = updates[name]
+            if not value.is_integer() or value >= 2**63:
+                raise ValueError(f"驱动要求 {name} 为有效整数")
+            updates[name] = int(value)
         request = SetParametersAtomically.Request(
             parameters=[
                 Parameter(name, value=value).to_parameter_msg()
-                for name, value in rates.items()
+                for name, value in updates.items()
             ]
         )
         result = self._call_parameters(binding, binding.setter, request).result
         if not result.successful:
             raise RuntimeError(result.reason or "驱动拒绝查询设置")
         with binding.settings_lock:
-            remember_rates(binding.resume_rates, rates)
+            remember_rates(binding.resume_rates, plan)
+            saved = dict(binding.resume_rates)
         return {
-            **rates,
+            **plan,
             "polling_configurable": True,
-            "angles_resume_hz": saved.get("angles_hz", 50.0),
-            "force_resume_hz": max(
-                [v for k, v in saved.items() if k.startswith("force")] or [30.0]
-            ),
+            **_resume_rates(saved, plan),
         }
 
     def _remove(self, root):
         binding = self.bindings.pop(root)
         with binding.settings_lock:
             binding.closed = True
+        binding.reset_operations()
         # Stop accepting commands before destroying any publisher.
         with self.store.lock:
             device = self.store.devices[root]
@@ -954,6 +1311,7 @@ def _web_description(message):
             )
         },
         "actions": [action for action in ("enable", "disable") if value[action]],
+        "pose_unavailable": pose_unavailable(value),
         "joints": [
             {
                 "index": index,

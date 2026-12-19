@@ -142,7 +142,7 @@ def _validate_match(value: object) -> dict:
     match = mapping(value, MATCH_REQUIRED | MATCH_OPTIONAL, "hand match")
     if not MATCH_REQUIRED.issubset(match):
         raise ValidationError("hand match is missing endpoint/identity fields")
-    if match["backend"] not in {"socketcan", "pcan", "slcan", "minicanfd"}:
+    if match["backend"] not in {"socketcan", "pcan", "slcan", "minicanfd", "rs485"}:
         raise ValidationError("unsupported discovery backend")
     for name in {"channel", "model", "side", "wire_protocol"} | (
         set(match) & MATCH_OPTIONAL
@@ -155,8 +155,8 @@ def _validate_match(value: object) -> dict:
     )
     match["model"] = capabilities.model
     wire = TransportKind(match["wire_protocol"])
-    if wire not in {TransportKind.CAN, TransportKind.CAN_FD}:
-        raise ValidationError("wire_protocol must be can or can_fd")
+    if wire not in {TransportKind.CAN, TransportKind.CAN_FD, TransportKind.RS485}:
+        raise ValidationError("wire_protocol must be can, can_fd or rs485")
     if "reported_side" in match and HandSide(match["reported_side"]) not in {
         HandSide.LEFT,
         HandSide.RIGHT,
@@ -166,6 +166,12 @@ def _validate_match(value: object) -> dict:
         match["address"], {f.name for f in fields(DiscoveryAddress)}, "address"
     )
     resolved_address = DiscoveryAddress(**address)
+    if (wire is TransportKind.RS485) != (resolved_address.scheme == "modbus_rtu") or (
+        wire is TransportKind.RS485
+    ) != (match["backend"] == "rs485"):
+        raise ValidationError(
+            "RS485 binding requires a Modbus address and rs485 backend"
+        )
     match["address"] = {
         f.name: getattr(resolved_address, f.name) for f in fields(resolved_address)
     }
@@ -209,6 +215,8 @@ def _load_deployment(path: Path) -> Deployment:
             )
             match = _validate_match(hand.get("match"))
             endpoint = (match["backend"], match["channel"])
+            if match["wire_protocol"] == "rs485":
+                endpoint = (*endpoint, match["address"]["request_id"])
             if namespace in namespaces or endpoint in endpoints:
                 raise ValidationError(
                     "duplicate namespace or physical channel in deployment"
@@ -228,7 +236,9 @@ def _load_deployment(path: Path) -> Deployment:
                             side=None
                             if match["side"] == "not_applicable"
                             else match["side"],
-                            protocol="hop"
+                            protocol="modbus_rtu"
+                            if match["wire_protocol"] == "rs485"
+                            else "hop"
                             if match["address"]["scheme"]
                             in {"hop_endpoint", "o30_hop_endpoint"}
                             else None,
@@ -473,13 +483,20 @@ def select_hands(
         observed = sum(
             (c.channel.provider, c.channel.name) == channel for c in report.candidates
         )
-        if observed > 1:
+        if observed > 1 and candidate.wire_protocol is not TransportKind.RS485:
             raise ValidationError(
                 "one physical channel cannot control multiple hands; "
                 f"namespace={hand.binding.namespace} {candidate_context(candidate)} "
                 f"observed_endpoints={observed}"
             )
+        if candidate.wire_protocol is TransportKind.RS485:
+            channel = (*channel, candidate.address.request_id)
         connection_key = candidate.transport.connection_key
+        if (
+            candidate.wire_protocol is TransportKind.RS485
+            and connection_key is not None
+        ):
+            connection_key = (connection_key, candidate.address.request_id)
         if channel in channels or (
             connection_key is not None and connection_key in recipes
         ):
@@ -512,7 +529,9 @@ def _candidate_profile(candidate):
     return get_declared_capabilities(
         candidate.model,
         side=None if candidate.side.value == "not_applicable" else candidate.side,
-        protocol="hop"
+        protocol="modbus_rtu"
+        if candidate.wire_protocol is TransportKind.RS485
+        else "hop"
         if candidate.address.scheme in {"hop_endpoint", "o30_hop_endpoint"}
         else "legacy",
         transport_kind=candidate.wire_protocol,

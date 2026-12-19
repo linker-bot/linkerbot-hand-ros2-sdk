@@ -14,6 +14,7 @@ from linkerbot_hand.api.sensor_info import sensor_info_from_profile
 from linkerbot_hand.capabilities.types import DeviceCapabilities
 from rclpy.lifecycle import LifecycleNode
 
+from linkerbot_hand_msgs import msg as ros_messages
 from linkerbot_hand_msgs.msg import (
     HandDeviceDescription,
     HandDeviceInfo,
@@ -32,6 +33,7 @@ from .conversion import (
     update_angle_message,
 )
 from .conversion.state import (
+    fault_state_to_message,
     state_telemetry_to_message,
 )
 from .qos import HIGH_RATE_PUBLISHER_EVENTS, METADATA_QOS, STATE_QOS
@@ -77,6 +79,7 @@ class SnapshotPublisher:
             getattr(getattr(node, "_collection_clock", None), "revision", 0),
         )
         self._fault_clock_floor = 0
+        self._fault_publisher = None
         self._joint_states_publisher = None
         self._published_capabilities: DeviceCapabilities | None = None
         self._set_conversion_capabilities(capabilities)
@@ -138,6 +141,18 @@ class SnapshotPublisher:
                 )
                 telemetry_publishers[semantic] = publisher
                 lifecycle_publishers.append(publisher)
+            if (
+                capabilities.model == "O30"
+                and capabilities.telemetry_channel(TelemetrySemantic.FAULTS) is not None
+                and hasattr(ros_messages, "HandFaultState")
+            ):
+                self._fault_publisher = node.create_lifecycle_publisher(
+                    ros_messages.HandFaultState,
+                    "~/state/faults",
+                    STATE_QOS,
+                    event_callbacks=HIGH_RATE_PUBLISHER_EVENTS,
+                )
+                lifecycle_publishers.append(self._fault_publisher)
             stall_publisher = None
             if capabilities.stall_protection is not None:
                 stall_publisher = node.create_lifecycle_publisher(
@@ -298,6 +313,23 @@ class SnapshotPublisher:
                 publisher.publish(state_telemetry_to_message(sample, capability))
                 self._published[semantic.value] = sample.meta.sequence
                 publications += 1
+            faults = snapshot.fault_statuses
+            if (
+                self._fault_publisher is not None
+                and faults is not None
+                # Older revisions use 0x0C for valid joints, not fault flags.
+                and self._conversion_capabilities.identity.verified
+                and self._conversion_capabilities.identity.protocol_version == "0.0.4"
+                and self.faults_are_current(snapshot, clock_revision)
+                and self._changed("faults", faults.meta.sequence)
+            ):
+                self._fault_publisher.publish(
+                    fault_state_to_message(
+                        faults, self._conversion_capabilities.joint_names
+                    )
+                )
+                self._published["faults"] = faults.meta.sequence
+                publications += 1
             force = snapshot.force
             if force is not None:
                 for field in force.fields:
@@ -366,7 +398,7 @@ class SnapshotPublisher:
         return message
 
     def faults_are_current(self, snapshot, clock_revision):
-        """Diagnostics must reject samples cached across a ROS clock change."""
+        """Reject samples cached across a ROS clock change in both fault outputs."""
         with self._lock:
             if snapshot is None:
                 return False
@@ -404,6 +436,7 @@ class SnapshotPublisher:
                 self._node.destroy_publisher(self._plain_publishers[-1])
                 self._plain_publishers.pop()
             self._telemetry_publishers.clear()
+            self._fault_publisher = None
             self._force_field_publishers.clear()
             self._published.clear()
             self._published_capabilities = None

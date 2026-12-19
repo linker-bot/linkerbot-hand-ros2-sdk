@@ -1,6 +1,6 @@
 # Hand ROS 2 User Manual
 
-`linkerbot_hand_ros` connects LinkerHand dexterous hands to ROS 2. It provides device discovery, angle control, state and tactile feedback, and management services. Supported models are L6, O6, L20Lite, L20, O20, L30 and O30.
+`linkerbot_hand_ros` connects LinkerHand dexterous hands to ROS 2. It provides device discovery, angle control, state and tactile feedback, and management services. Supported models are L6, O6, L20Lite, L20, O20, L30 and O30; the A30 preview requires the [companion A30 SDK](a30.md).
 
 > [!TIP]
 > Start with installation and the first state read, then follow the guide for your model.
@@ -35,6 +35,7 @@ All models provide identity and capabilities, angles, speed settings, current an
 | [O20](o20.md) | Angles, speeds, configuration readback, tactile data, fault clearing |
 | [L30](l30.md) | Angles, speeds, tactile data, enable/disable, calibration |
 | [O30](o30.md) | Angles, speeds, current limits, stall detection time, descriptor tactile data |
+| [A30](a30.md) | HOP preview: 21 joints, live state, limits, stall settings and descriptor tactile data |
 
 [Model differences](models.md) explains configuration readback, units and sensor differences.
 

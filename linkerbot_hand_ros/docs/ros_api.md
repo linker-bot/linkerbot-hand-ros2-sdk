@@ -105,7 +105,7 @@ An explicit firmware rejection remains an unsupported-operation error. Repeated 
 
 Stamped state carries acquisition time and raw readings. Sequence and connection generation stay internal. Model documents and private paired-client metadata describe names, units and layouts. See the [message migration reference](messages.md).
 
-Decoded faults use only standard /diagnostics, named `<driver full name>: faults`; unknown or stale fault samples cannot prove healthy operation. Old custom fault topics are removed.
+Standard `/diagnostics` retains the `<driver full name>: faults` summary and stale status. O30 HOP 0.0.4 also publishes decoded identifiers and Chinese descriptions for all 20 joints on `~/state/faults` (`HandFaultState`), including joints with no reported fault. Set `faults_hz > 0` for periodic reads; see [O30 examples](o30.md#whole-hand-faults-clearing-and-motion).
 
 ## Services
 
@@ -130,6 +130,7 @@ Decoded faults use only standard /diagnostics, named `<driver full name>: faults
 | `~/set_position_kp`, `~/set_position_kd`, `~/set_torque_kd` | `SetRawValues` | L6 gain FIFO admission; protocol completion is reported asynchronously |
 | `~/save_parameters` | `SubmitCommand` | Capability-gated non-volatile save; observe command status for protocol ACK |
 | `~/clear_faults` | `SubmitCommand` | Asynchronous discrete command acceptance |
+| `~/force_set_angles` | `ForceSetAngles` | O30 HOP 0.0.4: one command ID covers a clear and one angle write after its ACK, without a recheck or retry |
 | `~/enable`, `~/disable`, `~/calibrate` | `SubmitCommand` | Capability-gated asynchronous acceptance |
 | `~/recover` | `Recover` | Bounded identity-verified safe recovery |
 

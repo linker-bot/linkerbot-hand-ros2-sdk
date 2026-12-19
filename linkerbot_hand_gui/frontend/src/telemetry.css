@@ -1,0 +1,41 @@
+.main-tabs { flex-wrap: wrap; row-gap: 4px }
+.main-tabs button { white-space: nowrap }
+.force-mode, .force-mode label, .rate-actions, .rate-grid button { display: flex; align-items: center; gap: 8px }
+.force-mode { flex-wrap: wrap; justify-content: space-between; padding: 10px 15px; font-size: 13px; border-bottom: 1px solid var(--line) }
+.force-mode span { font-size: 12px }
+.force-mode.active { color: #84410f; background: #fff6e5 }
+.force-mode input { appearance: none; margin: 0; width: 32px; height: 19px; border-radius: 12px; background: #91a1aa; padding: 3px; cursor: pointer }
+.force-mode input::before { content: ""; display: block; width: 13px; height: 13px; border-radius: 50%; background: #fff }
+.force-mode input:checked { background: #b85810 }
+.force-mode input:checked::before { transform: translateX(13px) }
+.telemetry-grid { display: grid; gap: 18px; grid-template-columns: minmax(350px, 40%) minmax(0, 1fr); align-items: start }
+.rate-grid { display: grid; align-items: center; grid-template-columns: minmax(106px, 1fr) 90px 76px; min-height: 48px; padding: 0 18px; border-bottom: 1px solid var(--line); font-size: 14px; font-variant-numeric: tabular-nums }
+.rate-grid.selected { background: #edf8f6; box-shadow: inset 3px 0 var(--accent) }
+.rate-grid button { background: none; border: none; padding: 0 8px 0 0; height: 100%; font-weight: 500; text-align: left; justify-content: flex-start }
+.rate-grid button[aria-pressed=true], .rate-grid button:hover, .sample-current { color: var(--accent) }
+.rate-grid .dot { margin-left: 0 }
+.rate-grid span:not(:first-child) { text-align: right }
+.rate-grid input { width: 100%; padding: 5px 7px; border-radius: 6px; border: 1px solid #c9d4d7; text-align: right }
+.rate-grid .edited { border-color: var(--accent); color: #06675b }
+.rate-follow { grid-column: 2 / -1; color: var(--muted) }
+.rate-caption, .telemetry-sample .surface-header span { font-size: 12px }
+.rate-caption { background: #f8fafb; color: var(--muted); min-height: 36px }
+.rate-actions { margin: 14px 18px 0; flex-wrap: wrap }
+.rate-actions .primary { background: var(--accent); color: white }
+.telemetry-grid p { margin: 14px 18px 18px; font-size: 13px; color: var(--muted); line-height: 1.65 }
+.telemetry-sample dl { margin: 0; font-size: 14px }
+.telemetry-sample .surface-header { justify-content: space-between; flex-wrap: wrap }
+.telemetry-sample dl > div { display: flex; gap: 12px; justify-content: space-between; padding: 11px 18px; border-bottom: 1px solid var(--line) }
+.telemetry-sample dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums }
+.telemetry-sample dd span { display: block }
+.telemetry-sample summary { margin-inline: 18px }
+.sample-history { color: var(--muted) }
+@media (min-width: 981px) {
+  .telemetry-sample { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto }
+  .telemetry-sample .surface-header { position: sticky; top: 0; background: white }
+}
+@media (max-width: 980px) {
+  .telemetry-grid { grid-template-columns: minmax(0, 1fr) }
+  .rate-grid { padding: 0 12px; grid-template-columns: minmax(100px,1fr) 72px 64px }
+  .main-tabs { column-gap: 16px }
+}

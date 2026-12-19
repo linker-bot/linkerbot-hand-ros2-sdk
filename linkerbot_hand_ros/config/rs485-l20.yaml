@@ -1,0 +1,12 @@
+linkerbot_hand:
+  ros__parameters:
+    model: l20
+    side: right
+    protocol: modbus_rtu
+    transport_json: '{"backend":"modbus_rtu","port":"/dev/ttyUSB0"}'
+    modbus_slave_id: 1
+    command_rate_hz: 20.0
+    angles_hz: 20.0
+    angle_feedback: query_only
+    publish_rate_hz: 20.0
+    force_hz: 0.0

@@ -166,9 +166,16 @@ def test_default_diagnostics_omit_unused_channels_and_historical_detail():
     values = {item.key: item.value for item in summary.values}
     assert summary.level == detail.level
     assert len(summary.values) < len(detail.values)
+    assert "connection_generation" not in values
     assert "channel_angles_sequence" not in values
     assert "channel_angles_achieved_hz" in values
     assert "transport_bus_errors" in values
+    detail_values = {item.key: item.value for item in detail.values}
+    for counter in ("tx_frames", "rx_frames", "tx_bytes", "rx_bytes"):
+        key = f"transport_{counter}"
+        assert values[key] == detail_values[key] == "0"
+    assert "transport_pending_tx" not in values
+    assert "transport_pending_tx" in detail_values
     idle = replace(
         health,
         channels=tuple(

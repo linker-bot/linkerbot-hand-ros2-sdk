@@ -255,12 +255,13 @@ class DriverInterfaces:
                 device = self._device()
                 snapshot = device.get_snapshot()
                 health = device.get_health()
+                verbose = self._node.get_parameter("diagnostics_verbose").value
                 status = build_diagnostic_status(
                     node_name=self._node.get_fully_qualified_name(),
                     model=self._configuration.model,
                     active=self._is_active(),
                     health=health,
-                    verbose=self._node.get_parameter("diagnostics_verbose").value,
+                    verbose=verbose,
                     driver_metrics=self._metrics.snapshot(),
                 )
                 echo = getattr(self._node, "_angle_echo", None)
@@ -286,6 +287,7 @@ class DriverInterfaces:
                         ),
                         capabilities=self._configuration.declared_capabilities,
                         health=health,
+                        verbose=verbose,
                     )
                 )
                 self.diagnostic_publisher.publish(message)

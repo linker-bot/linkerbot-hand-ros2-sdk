@@ -6,13 +6,16 @@ import { createRoot } from 'react-dom/client';
 const ModelView = lazy(() => import('./ModelView'));
 import { ageText, color, connection, defaultTactileField, displayDevice, finite, format, jointLabel, protocol, regionKey, regionPeak, regionCells, deviceInfo, sensorModel, tactileRegions, title } from './data';
 import type { ReactNode } from 'react';
-import type { Device, Joint, Region, Runtime } from './types';
+import type { Device, Joint, Region, Runtime, Result, Send } from './types';
 import './style.css';
 import logoUrl from './assets/linkerbot-logo.png';
 import { mergeState } from './state';
 import { LiveTargets } from './liveTargets';
 import { AngleChart, TactileChart, ModelManager, Diagnostics, FrequencySettings } from './Panels';
-import { CANSettings, type CANState } from './CANSettings';
+import { CANSettings } from './CANSettings';
+import { ServicePanel } from './ServicePanel';
+import { TelemetryPanel } from './TelemetryPanel';
+import './telemetry.css';
 import { actualRates, fromPercent, toPercent } from './trends';
 
 class ModelBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -20,9 +23,6 @@ class ModelBoundary extends Component<{ children: ReactNode }, { failed: boolean
   static getDerivedStateFromError() { return { failed: true }; }
   render() { return this.state.failed ? <section className="surface model-help">三维组件加载失败，控制与数据仍可使用。可关闭模型后重新打开。</section> : this.props.children; }
 }
-
-interface Result { ok: boolean; error?: string; values?: number[]; user_sequence?: string; request_id: number; can?: CANState }
-type Send = (device: Device, action: string, fields?: Record<string, unknown>) => Promise<Result>;
 
 function useGateway() {
   const [devices, setDevices] = useState<Device[]>([]), [connected, setConnected] = useState(false);
@@ -76,7 +76,7 @@ function useGateway() {
   const send: Send = useCallback((device, action, fields = {}) => new Promise(resolve => {
     const ws = socket.current, request_id = ++counter.current;
     if (ws?.readyState !== WebSocket.OPEN || !nonce.current) { resolve({ ok: false, request_id, error: '控制台连接未就绪' }); return; }
-    const timer = setTimeout(() => { pending.current.delete(request_id); resolve({ ok: false, request_id, error: '未收到发送结果，请检查状态；本次操作不重发' }); }, action === 'can_configuration' ? 15000 : ['polling','enable','disable'].includes(action) ? 5000 : 2500);
+    const timer = setTimeout(() => { pending.current.delete(request_id); resolve({ ok: false, request_id, error: '未收到发送结果，请检查状态；本次操作不重发' }); }, action === 'can_configuration' ? 15000 : ['polling','enable','disable','force_angle','service'].includes(action) ? 5000 : 2500);
     pending.current.set(request_id, { resolve, timer });
     ws.send(JSON.stringify({ nonce: nonce.current, request_id, device: device.id, epoch: device.epoch, generation: device.generation, action, ...fields }));
   }), []);
@@ -97,12 +97,15 @@ function JointRow({ joint, actual, target, disabled, send, cancel, percent }: {
   const range = percent ? { minimum: 0, maximum: 100, integer_only: false, has_step: true, step: 0.1 } : rawRange;
   actual = percent && finite(actual) ? toPercent(actual,joint) : actual;
   target = percent && finite(target) ? toPercent(target,joint) : target;
-  const transmit = (value: number) => send(percent ? fromPercent(value,joint) : value);
+  const transmit = (value: number) => {
+    const raw = percent ? fromPercent(value, joint) : value;
+    if (finite(raw)) send(raw);
+  };
   const base = finite(target) ? target : finite(actual) ? actual : range.minimum;
   const displayed = draft ?? String(base);
-  const commit = (value: string) => {
-    const number = value.trim() === '' ? NaN : Number(value);
-    if (!disabled && changed.current && finite(number)) transmit(number);
+  const commit = (input: HTMLInputElement) => {
+    if (!input.reportValidity()) return;
+    if (!disabled && changed.current && finite(input.valueAsNumber)) transmit(input.valueAsNumber);
     changed.current = false; setDraft(null);
   };
   return <div className="joint-row">
@@ -111,28 +114,50 @@ function JointRow({ joint, actual, target, disabled, send, cancel, percent }: {
       onChange={e => { setDraft(e.target.value); if (!disabled) transmit(Number(e.target.value)); }}
       onPointerUp={() => setDraft(null)} onPointerCancel={() => { cancel(); setDraft(null); }} onBlur={() => setDraft(null)} onKeyUp={() => setDraft(null)} />
     <input aria-label={`${jointLabel(joint.name)}目标数值`} className="joint-number" type="number" min={range.minimum} max={range.maximum} step={range.integer_only ? 1 : 'any'} value={displayed} disabled={disabled}
-      onChange={e => { changed.current = true; setDraft(e.target.value); }} onKeyDown={e => { if (e.key === 'Enter') commit(e.currentTarget.value); if (e.key === 'Escape') { changed.current = false; setDraft(null); } }} onBlur={() => { changed.current = false; setDraft(null); }} />
+      onChange={e => { changed.current = true; setDraft(e.target.value); }} onKeyDown={e => { if (e.key === 'Enter') commit(e.currentTarget); if (e.key === 'Escape') { changed.current = false; setDraft(null); } }} onBlur={() => { changed.current = false; setDraft(null); }} />
     <output aria-label={`${jointLabel(joint.name)}当前反馈`} className="actual">{format(actual)}</output>
   </div>;
 }
 
-function Controls({ device, connected, send, notify, finger, percent, setFinger, setPercent }: { setFinger: (value:string)=>void; setPercent: (value:boolean)=>void; finger: string; percent: boolean; device: Device; connected: boolean; send: Send; notify: (text: string) => void }) {
+type ControlProps = {
+  active: boolean; device: Device; connected: boolean; send: Send; notify: (text: string) => void;
+  finger: string; percent: boolean; setFinger: (value: string) => void; setPercent: (value: boolean) => void;
+};
+type ForceMode = { enabled: boolean; error?: string };
+
+function Controls(props: ControlProps) {
+  // A polling edit also renews the epoch. Discard drafts and queued motion
+  // on every epoch, but keep the selected mode within this device connection.
+  const [mode, setMode] = useState<ForceMode>({ enabled: false });
+  return <ControlSession key={props.device.epoch} {...props} mode={mode} setMode={setMode} />;
+}
+
+function ControlSession({ active, device, connected, send, notify, finger, percent, setFinger, setPercent, mode, setMode }:
+  ControlProps & { mode: ForceMode; setMode: (mode: ForceMode) => void }) {
   const [pausing, setPausing] = useState(false);
   const current = useRef(device); current.current = device;
   const mounted = useRef(false), blocked = useRef(false), pausingRef = useRef(false);
-  const queue = useRef<LiveTargets<{ index: number; value: number }> | null>(null);
-  const disabled = !connected || device.detail === false || !device.ready || device.paused || device.busy || pausing || Boolean(device.connection.angle_echo_test);
+  const { enabled: forced, error: forceError } = mode;
+  const available = device.interfaces?.services.includes('force_set_angles') ?? false;
+  type Pose = 'open' | 'fist';
+  type Edit = ({ index: number; value: number } | { pose: Pose }) & { forced: boolean };
+  const queue = useRef<LiveTargets<Edit> | null>(null);
+  const disabled = !active || !connected || device.detail === false || !device.ready || device.paused || device.busy || pausing || Boolean(device.connection.angle_echo_test) || (forced && (!available || Boolean(forceError)));
   blocked.current = disabled || pausingRef.current;
   const callbacks = useRef({ send, notify }); callbacks.current = { send, notify };
   useEffect(() => {
     mounted.current = true;
-    const targets = new LiveTargets<{ index: number; value: number }>(async fields => {
+    const targets = new LiveTargets<Edit>(async ({ forced, ...fields }) => {
       if (!mounted.current || blocked.current) return false;
       const before = current.current;
-      const result = await callbacks.current.send(before, 'angle', fields);
-      if (!mounted.current || blocked.current || before.epoch !== current.current.epoch) return false;
-      if (!result.ok) callbacks.current.notify(result.error || '发送失败，请重新操作');
-      return result.ok;
+      const result = await callbacks.current.send(before, forced ? 'force_angle' : 'angle', fields);
+      if (!mounted.current || before.epoch !== current.current.epoch) return false;
+      if (!result.ok) {
+        const error = result.error || '发送失败，请重新操作';
+        if (forced) { blocked.current = true; setMode({ enabled: true, error }); }
+        callbacks.current.notify(error);
+      }
+      return result.ok && !blocked.current;
     });
     queue.current = targets;
     return () => { mounted.current = false; targets.close(); queue.current = null; };
@@ -140,7 +165,19 @@ function Controls({ device, connected, send, notify, finger, percent, setFinger,
   useEffect(() => { if (disabled) queue.current?.clear(); }, [disabled]);
   useEffect(() => { queue.current?.clear(); }, [finger,percent]);
   const edit = (index: number, value: number) => {
-    if (!blocked.current) queue.current?.offer({ index, value });
+    if (!blocked.current) queue.current?.offer({ index, value, forced });
+  };
+  const poseUnavailable = device.description?.pose_unavailable;
+  const applyPose = (pose: Pose) => {
+    if (!blocked.current && poseUnavailable === '') queue.current?.offer({ pose, forced });
+  };
+  const changeMode = async (enabled: boolean) => {
+    if (pausingRef.current || (enabled && !available)) return;
+    pausingRef.current = true; blocked.current = true; setPausing(true);
+    await queue.current?.drain();
+    if (!mounted.current) return;
+    setMode({ enabled });
+    pausingRef.current = false; setPausing(false);
   };
   const pause = async () => {
     if (pausingRef.current || !connected) return;
@@ -165,7 +202,7 @@ function Controls({ device, connected, send, notify, finger, percent, setFinger,
     if (mounted.current) { pausingRef.current = false; setPausing(false); }
   };
   const anglesEnabled = Number(device.connection.angles_hz) > 0;
-  const forceEnabled = Object.entries(device.connection).some(([key, value]) => /^force(?:_(?:fn|fns|ft|fts|fd|fds|px))?_hz$/.test(key) && Number(value) > 0);
+  const forceEnabled = Object.entries(device.connection).some(([key, value]) => key !== 'force_resume_hz' && /^force(?:_[a-z]+)?_hz$/.test(key) && Number(value) > 0);
   const changePolling = async (angles: boolean, force: boolean) => {
     if (pausingRef.current || !connected) return;
     pausingRef.current = true; blocked.current = true; setPausing(true);
@@ -175,20 +212,37 @@ function Controls({ device, connected, send, notify, finger, percent, setFinger,
     const result = await callbacks.current.send(before, 'polling', { angles_enabled: angles, force_enabled: force });
     if (mounted.current) { pausingRef.current = false; setPausing(false); callbacks.current.notify(result.ok ? '查询设置已更新' : result.error || '查询设置失败'); }
   };
-  const queryDisabled = !connected || !device.connection.polling_configurable || pausing || device.busy;
+  const queryDisabled = !connected || !device.connection.polling_configurable || pausing || device.busy || Boolean(device.connection.angle_echo_test);
+  if (!active) return null;
   return <section className="surface controls">
-    <div className="surface-header"><h2>关节控制</h2><span className="muted">{device.description?.joints.length || 0} 通道 · 滑动实时发送</span></div>
+    <div className="surface-header joint-header">
+      <h2>关节控制</h2>
+      <span className="muted" id="joint-hint">{poseUnavailable || `${device.description?.joints.length || 0} 通道 · 滑动实时发送`}</span>
+      <div className="hand-poses" role="group" aria-label="整手动作" aria-describedby="joint-hint">
+        整手
+        <button type="button" className="button" disabled={disabled || poseUnavailable !== ''} onClick={() => applyPose('open')}>张开</button>
+        <button type="button" className="button" disabled={disabled || poseUnavailable !== ''} onClick={() => applyPose('fist')}>握拳</button>
+      </div>
+    </div>
     <div className="joint-options"><div className="segmented" role="group" aria-label="手指筛选">{[['thumb','拇指'],['index','食指'],['middle','中指'],['ring','无名指'],['pinky','小指'],['all','全部']].map(([key,label])=><button type="button" key={key} aria-pressed={finger===key} onClick={()=>setFinger(key)}>{label}</button>)}</div><div className="segmented units" role="group" aria-label="角度显示单位"><button type="button" aria-pressed={percent} disabled={!device.description?.joints.every(j=>j.percent_mapping.supported)} onClick={()=>setPercent(true)}>Percent %</button><button type="button" aria-pressed={!percent} onClick={()=>setPercent(false)}>{device.description?.joints.every(j=>j.raw_angle_range.minimum===0&&j.raw_angle_range.maximum===255)?'Raw 0–255':'Raw 原始值'}</button></div></div>
     <div className="query-controls" aria-label="设备查询开关">
       <label><input type="checkbox" aria-label="角度查询" checked={anglesEnabled} disabled={queryDisabled || Number(device.connection.angles_resume_hz) === 0} onChange={e => void changePolling(e.target.checked, forceEnabled)} />角度查询</label>
-      <label><input type="checkbox" aria-label="触觉查询" checked={forceEnabled} disabled={queryDisabled || Number(device.connection.force_resume_hz) === 0} onChange={e => void changePolling(anglesEnabled, e.target.checked)} />触觉查询</label>
+      <label><input type="checkbox" aria-label="触觉查询" checked={forceEnabled} disabled={queryDisabled || Number(device.connection.force_resume_hz) === 0 || (!forceEnabled && !device.description?.sensors.some(s => s.fields.length) && device.description?.tactile_state !== 'undiscovered')} onChange={e => void changePolling(anglesEnabled, e.target.checked)} />触觉查询</label>
       <span>{pausing ? '正在应用…' : !device.connection.polling_configurable ? '等待查询设置' : device.connection.polling_uncertain ? '查询设置未确认，请核对或重新设置' : !anglesEnabled ? '角度查询已关闭，控制禁用' : '关闭后停止设备周期查询'}</span>
     </div>
-    {(device.description?.actions.includes("enable") || device.description?.actions.includes("disable")) && <div className="device-operations" role="group" aria-label="设备使能控制">
-      {device.description.actions.includes("enable") && <button className="button" disabled={!connected || device.detail === false || pausing || device.busy} onClick={() => void deviceOperation('enable')}>使能</button>}
-      {device.description.actions.includes("disable") && <button className="button danger" disabled={!connected || device.detail === false || pausing || device.busy} onClick={() => void deviceOperation('disable')}>失能</button>}
+    {(device.interfaces?.services.includes("enable") || device.interfaces?.services.includes("disable")) && <div className="device-operations" role="group" aria-label="设备使能控制">
+      {device.interfaces.services.includes("enable") && <button className="button" disabled={!connected || device.detail === false || pausing || device.busy} onClick={() => void deviceOperation('enable')}>使能</button>}
+      {device.interfaces.services.includes("disable") && <button className="button danger" disabled={!connected || device.detail === false || pausing || device.busy} onClick={() => void deviceOperation('disable')}>失能</button>}
       <span className="muted">手动操作 · 结果见命令状态；失能后恢复控制需重新使能并恢复发送</span>
     </div>}
+    {(available || forced || device.description?.model === 'O30') &&
+      <div className={`force-mode ${forced ? 'active' : ''}`}>
+        <label><input type="checkbox" role="switch" checked={forced}
+          disabled={pausing || (!forced && (disabled || !available))}
+          onChange={e => void changeMode(e.target.checked)} />强制执行角度</label>
+        <span>{!available ? '强制角度服务不可用' : forced ? '每次先清错，确认后发送角度' : '当前使用普通角度指令'}</span>
+        {forceError && <span role="alert" className="error">已停止：{forceError}。请关闭开关后重新选择。</span>}
+      </div>}
     <div className="joint-head"><span>控制通道</span><span>滑动调节</span><span>目标</span><span>反馈</span></div>
     <div className="joint-list">
       {(device.description?.joints || []).map((joint, index) => (finger === "all" || joint.name.split("_")[0] === finger) && <JointRow percent={percent} key={`${joint.name}:${disabled}:${percent}`} joint={joint} actual={device.streams.angles?.data.raw[index] ?? null} target={device.target?.[index] ?? null} disabled={disabled || (percent && !joint.percent_mapping.supported)} send={value => edit(index, value)} cancel={() => queue.current?.clear()} />)}
@@ -211,17 +265,17 @@ function RegionCard({ region, summary, history, minimum, maximum }: { history: D
       : <div className="vector">{region.values.length ? region.values.map(format).join(', ') : '—'}</div>}
     {direction && <DirectionTrend region={direction} history={history} />}
     {summary.length > 0 && <dl className="finger-summary">{summary.map(s => <div key={s.field}><dt>{s.field}</dt><dd>{s.valid && !s.stale ? format(s.values[0]) : '—'} {s.unit}</dd></div>)}</dl>}
-    <div className="sample-meta"><span>{region.yuanChuPoints ? '19 个三轴测点' : shaped ? `${region.rows} × ${region.columns}` : `${region.values.length} 个值`}</span><span>{region.unit}</span><span>序号 {region.meta.sequence}</span></div>
+    <div className="sample-meta"><span>{region.yuanChuPoints ? '19 个三轴测点' : shaped ? `${region.rows} × ${region.columns}` : `${region.values.length} 个值`}</span><span>{region.unit}</span></div>
     <p className="muted sensor-note" title={region.note}>{region.note}</p>
     <TactileFieldGuide region={region} summary={summary} />
   </article>;
 }
 
-const stages: Record<number, string> = { 1: 'ACCEPTED', 2: 'DISPATCHED', 3: 'ACKNOWLEDGED', 4: 'FAILED', 5: 'SUPERSEDED' };
+const stages: Record<number, string> = { 0: '未确认', 1: 'ACCEPTED', 2: 'DISPATCHED', 3: 'ACKNOWLEDGED', 4: 'FAILED', 5: 'SUPERSEDED' };
 function StatusPanel({ device }: { device: Device }) {
   return <section className="surface status-panel"><div className="surface-header"><h2>命令状态</h2><span className="muted">本控制台 · 最近 64 条变化</span></div><div className="events">
     {!device.statuses.length && <p className="empty-inline">尚无本控制台的命令状态</p>}
-    {[...device.statuses].reverse().map((status, index) => <div className="event" key={`${status.user_sequence}:${status.stage}:${index}`}><span className="mono">#{status.user_sequence}</span><strong className={status.stage === 4 ? 'error' : ''}>{stages[status.stage] || status.stage}</strong><span>{status.error_message || `已发送 ${status.sent_frames} 帧`}</span></div>)}
+    {[...device.statuses].reverse().map((status, index) => <div className="event" key={`${status.user_sequence}:${status.stage}:${index}`}><span className="mono">#{status.user_sequence}</span><strong className={status.stage === 0 || status.stage === 4 ? 'error' : ''}>{stages[status.stage] || status.stage}</strong><span>{status.error_message || `已发送 ${status.sent_frames} 帧`}</span></div>)}
     <p className="event-note">命令发送或协议确认不表示机械到位，请以当前反馈判断。</p></div></section>;
 }
 
@@ -253,7 +307,7 @@ function DeviceWorkspace({ device, connected, send, notify }: { device: Device; 
   const heatAllowed = ['matrix', 'fn', 'fns', 'force'].includes(semantic) && units.length <= 1;
   return <>
     <div className="main-tabs" role="tablist" aria-label="设备功能">
-      {[['control', '关节控制'], ['tactile', '触觉数据'], ['diagnostics', '通信诊断'], ['info', '设备信息']].map(([key, label]) => <button key={key} role="tab" id={`tab-${key}`} aria-controls={`panel-${key}`} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
+      {[['control', '关节控制'], ['telemetry', '状态与轮询'], ['services', '参数与服务'], ['tactile', '触觉数据'], ['diagnostics', '通信诊断'], ['info', '设备信息']].map(([key, label]) => <button key={key} role="tab" id={`tab-${key}`} aria-controls={`panel-${key}`} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
       <span className="tab-status">角度样本 {!connected ? '连接中断 · 保留历史数据' : device.detail === false ? '正在加载设备详情' : device.connection.angles_hz === 0 ? '查询已关闭 · 保留历史数据' : ageText(device.streams.angles?.age_s)}</span>
     </div>
     <div className="model-options"><span>{device.model.available ? '模型已安装' : device.model.reason || '模型未安装'}</span>
@@ -267,15 +321,22 @@ function DeviceWorkspace({ device, connected, send, notify }: { device: Device; 
       <label>色阶 <input aria-label="色阶下限" type="number" value={minimum} onChange={e => { const v = Number(e.target.value); if (finite(v) && v < maximum) setMinimum(v); }} /></label><span>—</span><input aria-label="色阶上限" type="number" value={maximum} onChange={e => { const v = Number(e.target.value); if (finite(v) && v > minimum) setMaximum(v); }} /><span>{units.join(' / ') || 'raw'}</span><span className="heat-gradient" />
       <label className="heat-toggle"><input type="checkbox" checked={heat && heatAllowed} disabled={!heatAllowed} onChange={e => setHeat(e.target.checked)} />模型着色</label>
     </div>}
-    {tab === 'control' && <div id="panel-control" role="tabpanel" aria-labelledby="tab-control">
-      <div className={`overview-grid ${modelVisible ? '' : 'without-model with-angle-chart'}`}>{modelVisible && <ModelBoundary key={device.model.urdf_url + ':' + device.model.revision}><Suspense fallback={<section className="surface">加载三维组件…</section>}><ModelView device={device} regions={picked} heat={heat && heatAllowed} minimum={minimum} maximum={maximum} /></Suspense></ModelBoundary>}<Controls finger={finger} percent={percent} setFinger={setFinger} setPercent={setPercent} key={`${device.id}:${device.epoch}:${connected}:${device.ready}`} device={device} connected={connected} send={send} notify={notify} />{!modelVisible && <AngleChart device={device} percent={percent} finger={finger} />}</div>
-      <div className="lower-grid">{modelVisible && <AngleChart device={device} percent={percent} finger={finger} />}<StatusPanel device={device} /></div>
-    </div>}
+    <div hidden={tab !== 'control'} id="panel-control" role="tabpanel" aria-labelledby="tab-control">
+      <div className={`overview-grid ${modelVisible ? '' : 'without-model with-angle-chart'}`}>{tab === 'control' && modelVisible && <ModelBoundary key={device.model.urdf_url + ':' + device.model.revision}><Suspense fallback={<section className="surface">加载三维组件…</section>}><ModelView device={device} regions={picked} heat={heat && heatAllowed} minimum={minimum} maximum={maximum} /></Suspense></ModelBoundary>}<Controls active={tab === 'control'} finger={finger} percent={percent} setFinger={setFinger} setPercent={setPercent} key={[device.id,device.generation,deviceInfo(device)?.serial_number,connected].join(':')} device={device} connected={connected} send={send} notify={notify} />{tab === 'control' && !modelVisible && <AngleChart device={device} percent={percent} finger={finger} />}</div>
+      {tab === 'control' && <div className="lower-grid">{modelVisible && <AngleChart device={device} percent={percent} finger={finger} />}<StatusPanel device={device} /></div>}
+    </div>
     {tab === 'tactile' && <div id="panel-tactile" role="tabpanel" aria-labelledby="tab-tactile"><TactileChart device={device} selected={selected} finger={finger} /><div className="sensor-grid">{picked.map((r, i) => <RegionCard history={device.tactile_history} key={`${r.finger}:${r.field}:${i}`} region={r} summary={regions.filter(s => s.finger === r.finger && s.values.length === 1 && (
         (r.yuanChuPoints && ['xs','ys','zs','t'].includes(s.field.toLowerCase())) ||
         (r.field.toLowerCase() === 'fn' && ['HUAWEIKE','TSSP_HWK'].includes(r.sensorType || '') && ['fns','fts','fds'].includes(s.field.toLowerCase()))))} minimum={minimum} maximum={maximum} />)}</div>{!regions.length && <section className="surface empty-state"><h2>尚未收到触觉样本</h2><p>请检查传感器连接与查询频率；没有数值本身不代表设备错误。</p></section>}<p className="footnote">点阵按实际布局的行列绘制。每指标量只显示单值，不还原压力分布。灰色表示数据缺失或过期，零值保持有效。</p></div>}
-    {tab === 'diagnostics' && <Diagnostics device={device} />}
-    {tab === 'info' && device.description?.protocol.toLowerCase().includes('hop') && <CANSettings key={`${device.id}:${device.epoch}:${device.generation}`} device={device} connected={connected} send={send} />}
+    {tab === 'telemetry' && <div id="panel-telemetry" role="tabpanel" aria-labelledby="tab-telemetry">
+      <TelemetryPanel key={String(connected)} device={device} connected={connected} send={send} notify={notify} />
+    </div>}
+    {tab === 'services' && <div id="panel-services" role="tabpanel" aria-labelledby="tab-services">
+      <ServicePanel device={device} connected={connected} send={send} notify={notify} />
+      <StatusPanel device={device} />
+    </div>}
+    {tab === 'diagnostics' && <Diagnostics device={device} connected={connected} />}
+    {tab === 'info' && device.interfaces?.services.includes('can_configuration') && !device.connection.angle_echo_test && <CANSettings key={`${device.id}:${device.epoch}:${device.generation}`} device={device} connected={connected} send={send} />}
     {<div hidden={tab !== 'info'} id="panel-info" role="tabpanel" aria-labelledby="tab-info"><FrequencySettings key={device.epoch} device={device} connected={connected} send={send} notify={notify} /><section className="surface info-panel device-details"><h2>驱动与设备信息</h2><dl className="device-info-grid">
       {[
         ['设备端点', device.id], ['当前协议', protocol(device)],
@@ -283,7 +344,7 @@ function DeviceWorkspace({ device, connected, send, notify }: { device: Device; 
         ['APP 程序版本', deviceInfo(device)?.firmware_version?.text || '未提供'], ['机械结构版本', deviceInfo(device)?.mechanical_version?.text || '未提供'],
         ['连接代次', device.generation ?? '尚无有效样本'], ['模型来源', device.model.revision || '该型号暂缺官方模型'],
       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl><p className="footnote">轮询频率可在本页查询配置中修改；刷新状态只更新当前设备视图，SDK 模式重新扫描需重启服务。暂停发送仅阻止本控制台的新目标，无法撤回已发送指令。</p></section></div>}
+      </dl><p className="footnote">可在「状态与轮询」逐项修改频率；刷新状态只更新当前设备视图，SDK 模式重新扫描需重启服务。暂停发送仅阻止本控制台的新目标，无法撤回已发送指令。</p></section></div>}
   </>;
 }
 

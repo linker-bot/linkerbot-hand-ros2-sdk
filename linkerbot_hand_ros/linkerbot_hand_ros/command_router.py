@@ -14,6 +14,7 @@ from linkerbot_hand import (
     ValidationError,
 )
 
+from linkerbot_hand_msgs import srv as ros_services
 from linkerbot_hand_msgs.msg import HandJointCommand, HandRawCommand
 
 _UINT64_MAX = (1 << 64) - 1
@@ -49,11 +50,17 @@ _RAW_SETTERS = {
     CommandSemantic.STALL_DETECTION_TIMES: "set_stall_detection_times",
     CommandSemantic.STALL_THRESHOLDS: "set_stall_thresholds",
     CommandSemantic.STALL_HOLD_CURRENTS: "set_stall_hold_currents",
+    CommandSemantic.STALL_HOLD_TORQUES: "set_stall_hold_torques",
     CommandSemantic.LIMIT_COMPENSATIONS: "set_limit_compensations",
     CommandSemantic.POSITION_KP: "set_position_kp",
     CommandSemantic.POSITION_KD: "set_position_kd",
     CommandSemantic.TORQUE_KD: "set_torque_kd",
 }
+
+# Keep existing models importable with SDKs predating the A30 limit APIs.
+for _name in ("voltage_limits", "temperature_limits"):
+    if (_semantic := CommandSemantic.__members__.get(_name.upper())) is not None:
+        _RAW_SETTERS[_semantic] = f"set_{_name}"
 
 
 def route_joint_command(
@@ -77,6 +84,28 @@ def route_joint_command(
         client_id=message.client_id,
         user_sequence=message.user_sequence,
         publisher_stamp=message.publisher_stamp,
+        handle=handle,
+    )
+
+
+def route_force_set_angles(
+    device: HandDevice,
+    request: ros_services.ForceSetAngles.Request,
+) -> RoutedCommand:
+    """Keep clearing and setting the target in a single SDK operation."""
+
+    if request.representation == request.REPRESENTATION_PERCENT:
+        handle = device.force_set_angles(request.values, percent=True)
+    elif request.representation == request.REPRESENTATION_RAW:
+        handle = device.force_set_angles(
+            _protocol_values(device, CommandSemantic.ANGLES, request.values)
+        )
+    else:
+        raise ValidationError("joint command representation is unsupported")
+    return RoutedCommand(
+        client_id=0,
+        user_sequence=request.user_sequence,
+        publisher_stamp=Time(),
         handle=handle,
     )
 
@@ -165,6 +194,7 @@ __all__ = [
     "DiscreteOperation",
     "RoutedCommand",
     "route_discrete_operation",
+    "route_force_set_angles",
     "route_joint_command",
     "route_raw_command",
 ]

@@ -36,6 +36,8 @@ Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy；依赖和本仓�
 
 请使用配套的 GitHub Hand Python SDK。更新消息定义后重新构建，并在驱动端和 GUI 端加载同一套工作空间。Humble 的 Web GUI 通过 `state/tactile_sensors` 获取聚合触觉数据，Jazzy 还可订阅通过消息类型哈希校验的独立力字段话题。
 
+A30 预览版支持需要配套 SDK，详见 [A30 说明](linkerbot_hand_ros/docs/zh/a30.md)。
+
 项目专属的验证命令见[开发检查](DEVELOPMENT.md)。
 
 ## 贡献与许可证

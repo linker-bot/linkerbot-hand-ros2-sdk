@@ -1,7 +1,6 @@
 float64 timeout_s
 ---
 bool success
-uint64 connection_generation
 SensorInfo[] sensors
 string error_code
 string message

@@ -702,10 +702,15 @@ def test_diagnostics_reads_current_cache_without_device_io(node_rig):
     assert runtime.read_count == before[2]
 
 
-def test_fault_diagnostics_update_while_state_publication_is_paused(node_rig):
+@pytest.mark.parametrize("verbose", [False, True])
+def test_fault_diagnostics_update_while_state_publication_is_paused(node_rig, verbose):
     node, builder = node_rig
     assert node.set_parameters_atomically(
-        [Parameter("publish_rate_hz", value=0.0), Parameter("faults_hz", value=10.0)]
+        [
+            Parameter("publish_rate_hz", value=0.0),
+            Parameter("faults_hz", value=10.0),
+            Parameter("diagnostics_verbose", value=verbose),
+        ]
     ).successful
     node.trigger_configure()
     node.trigger_activate()
@@ -771,7 +776,9 @@ def test_fault_diagnostics_update_while_state_publication_is_paused(node_rig):
         result = diagnostic()
         assert result.level == DiagnosticStatus.ERROR
         assert "phase_a_over_current" in result.values[0].value
-        assert {v.key: v.value for v in result.values}["sequence"] == "1"
+        assert {v.key: v.value for v in result.values}.get("sequence") == (
+            "1" if verbose else None
+        )
         acquire(1, 0, generation=2)
         assert diagnostic().level == DiagnosticStatus.OK
         node._collection_clock.revision += 1
@@ -902,7 +909,13 @@ def test_sensor_information_service_uses_existing_worker_without_sampling_force(
     result = node._interfaces.management._get_sensor_info(
         GetSensorInfo.Request(timeout_s=0.5), GetSensorInfo.Response()
     )
-    assert result.success and result.connection_generation == 1
+    assert result.success
+    assert set(result.get_fields_and_field_types()) == {
+        "success",
+        "sensors",
+        "error_code",
+        "message",
+    }
     assert [s.sensor_name for s in result.sensors] == [
         "thumb",
         "index",
@@ -919,6 +932,40 @@ def test_sensor_information_service_uses_existing_worker_without_sampling_force(
         GetSensorInfo.Request(), GetSensorInfo.Response()
     )
     assert not result.success and not result.sensors
+
+
+def test_sensor_information_service_rejects_a_connection_change(node_rig, monkeypatch):
+    from linkerbot_hand_msgs.srv import GetSensorInfo
+
+    node, _ = node_rig
+    node.trigger_configure()
+    node.trigger_activate()
+    node._interfaces._state_worker.stop(1.0)
+    device = node._device
+    initial_health = device.get_health()
+    get_sensor_info = device.get_sensor_info
+    changed = False
+
+    def read_then_reconnect(*args, **kwargs):
+        nonlocal changed
+        info = get_sensor_info(*args, **kwargs)
+        changed = True
+        return info
+
+    monkeypatch.setattr(device, "get_sensor_info", read_then_reconnect)
+    monkeypatch.setattr(
+        device,
+        "get_health",
+        lambda: replace(
+            initial_health,
+            connection_generation=initial_health.connection_generation + int(changed),
+        ),
+    )
+    result = node._interfaces.management._get_sensor_info(
+        GetSensorInfo.Request(timeout_s=0.5), GetSensorInfo.Response()
+    )
+    assert not result.success and not result.sensors
+    assert "connection changed" in result.message
 
 
 def test_runtime_description_tracks_reconnect_when_state_publication_is_paused(

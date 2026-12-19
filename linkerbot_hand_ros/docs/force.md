@@ -75,7 +75,7 @@ Do not add shared-field sample rates to estimate bus traffic; use physical `chan
 ros2 service call /linkerbot_hand/get_sensor_info linkerbot_hand_msgs/srv/GetSensorInfo '{timeout_s: 1.0}'
 ```
 
-The response contains success, connection_generation, sensors, error_code and message.
+The response contains success, sensors, error_code and message. Connection-generation checks remain internal; the response does not expose a connection counter.
 Each sensor has a slot name, sensor_type (empty if unknown), rows/columns, flattened
 row-major uint8 layout, and supported field names. Layout ones mean static physical
 touchpoints, not current contact/validity. Unknown geometry is rows=columns=0 and

@@ -1,6 +1,6 @@
 # 消息字段
 
-本版需要配套的精简 SDK 数据契约（`SampleTimestamp`、raw/meta 与 clock 注入），对应 [SDK PR #248](https://github.com/linker-bot/linkerbot-hand-python-sdk/pulls/248)。仅有相同 Python 包版本号不保证兼容；该 PR 合并前请使用其分支，不能搭配尚未迁移的 SDK main。
+按[快速入门](quick_start.md)安装配套 SDK，确保支持 `SampleTimestamp`、raw/meta、时钟注入及 RS485 发现。[CI 依赖清单](../../../.github/ci-dependencies.json)列出了兼容性测试采用的 Transport 和 Hand 具体提交。
 
 消息包、驱动、Web 和业务节点必须用同一套 ROSIDL 定义构建。3.0 是破坏性消息升级：停止旧节点，在新工作区一起重建三个包及下游消费者，不能混用旧 install。查询完整定义：
 
@@ -10,6 +10,8 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 ```
 
 ## 默认状态
+
+`GetSensorInfo` 响应现为 `success`、`sensors`、`error_code`、`message`，删除 `connection_generation`。消息包、驱动、Web 及生成的服务客户端需要一起重建；驱动仍拒绝读取期间发生连接切换的传感器信息。
 
 角度 `HandJointState` 和实测速度、电流、转矩、温度、电压 `HandStateTelemetry` 依次包含 `header`、`unit`、`raw`。`unit` 为字符串，直接取自 SDK 样本，未知为空字符串，不换算数值。身份话题及 `get_device_info.info` 不带 `meta` 或 `header`。各查询独立，没有新样本就不重发缓存。
 
@@ -31,7 +33,9 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 
 删除重复的 tactile、tactile_sensors、normal_force_resultant 和 state/force 话题及六个对应消息类型；迁移到 force_fn、force_fns 或对应语义字段。独立字段更新不会给旧矩阵盖新时间，FnS 不从 Fn 求和伪造。详见[触觉数据](force.md)。
 
-故障仅通过标准 `/diagnostics` 的 `<驱动全名>: faults` 状态发布 SDK 解码结果，保留故障代码及中文含义；没有样本或过期为 STALE，未知故障不能当成正常。删除旧 faults/fault_statuses 自定义状态话题与消息。采集仍由 faults_hz 控制，diagnostic_rate_hz 控制诊断发布。诊断独立读取 SDK 最新缓存，不产生设备查询；`publish_rate_hz=0` 暂停状态发布时，故障诊断仍继续更新。
+O30 HOP 0.0.4 的 `~/state/faults` 使用 `HandFaultState`：`header.stamp` 保留采集时间，`joints[]` 中每个 `HandJointFault` 含 `joint_name`、故障标识 `codes[]` 和对应中文解释 `descriptions[]`，不发布原始字节。正常关节仍占一个位置，两个列表为空。使用 best-effort、深度 1，同一采样只发布一次。
+
+标准 `/diagnostics` 的 `<驱动全名>: faults` 继续提供摘要；没有样本或过期为 STALE，未知故障不能当成正常。采集由 `faults_hz` 控制，`diagnostic_rate_hz` 控制诊断发布。两种输出共享缓存，不额外查询设备；`publish_rate_hz=0` 暂停状态发布时，故障诊断仍继续更新。
 
 ## 命令摘要
 

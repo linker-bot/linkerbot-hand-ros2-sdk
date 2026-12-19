@@ -11,6 +11,7 @@ Models share the same ROS messages and client; endpoints follow device capabilit
 | [O20](o20.md) | 16 | CAN FD | Angles, speeds, configuration readback, tactile data, fault clearing |
 | [L30](l30.md) | 17 | CAN FD | Angles, speeds, tactile data, enable/disable, calibration |
 | [O30](o30.md) | 20 | CAN FD | Angles, speeds, current limits, stall detection time, descriptor tactile data |
+| [A30](a30.md) | 21 | HOP CAN / CAN FD | Preview: position, live state, limits, stall settings and descriptor tactile data |
 
 ## Capabilities and units
 
@@ -58,5 +59,9 @@ See [L30 feature guide](l30.md#model-details-and-management).
 ## O30
 
 See [O30 feature guide](o30.md#model-details-and-management).
+
+## A30
+
+See the [A30 preview guide](a30.md); the companion A30 SDK is required.
 
 [Back to overview](getting_started.md) · [简体中文](zh/models.md)

@@ -41,7 +41,7 @@ from linkerbot_hand_msgs.msg import (
     HandRawCommand,
     HandStateTelemetry,
 )
-from linkerbot_hand_msgs.srv import GetRawValues, Recover
+from linkerbot_hand_msgs.srv import GetRawValues, Recover, SetRawValues
 
 _CHANNELS = (
     TelemetrySemantic.CONFIGURED_SPEEDS,
@@ -53,6 +53,11 @@ _CHANNELS = (
     TelemetrySemantic.POSITION_KP,
     TelemetrySemantic.POSITION_KD,
     TelemetrySemantic.TORQUE_KD,
+    *(
+        channel
+        for name in ("VOLTAGE_LIMITS", "TEMPERATURE_LIMITS")
+        if (channel := TelemetrySemantic.__members__.get(name)) is not None
+    ),
 )
 
 
@@ -151,6 +156,12 @@ class RawReadPeer(FakeTransport):
             CommandSemantic.POSITION_KP: TelemetrySemantic.POSITION_KP,
             CommandSemantic.POSITION_KD: TelemetrySemantic.POSITION_KD,
             CommandSemantic.TORQUE_KD: TelemetrySemantic.TORQUE_KD,
+            **{
+                command: TelemetrySemantic(name)
+                for name in ("voltage_limits", "temperature_limits")
+                if (command := CommandSemantic.__members__.get(name.upper()))
+                is not None
+            },
         }[semantic]
         cached = (
             capabilities.telemetry_channel(telemetry).read_mode
@@ -191,13 +202,14 @@ def rig(request):
             side=configuration.side,
             transport=peer,
             protocol_backend=peer,
-            config=configuration.device_config,
+            config=replace(configuration.device_config, hop_request_id=None),
         )
 
     driver = LinkerbotHandNode(
         device_factory=device_factory,
         parameter_overrides=[
             Parameter("model", value=model),
+            Parameter("hop_request_id", value=1 if model == "A30" else -1),
             Parameter("side", value="" if model == "L30" else "left"),
             Parameter("angles_hz", value=0.0),
         ],
@@ -773,3 +785,26 @@ def test_slow_raw_read_does_not_block_same_hand_command_admission(rig, monkeypat
         release.set()
         rig.consumer.destroy_client(client)
         rig.consumer.destroy_publisher(publisher)
+
+
+@pytest.mark.skipif("A30" not in SUPPORTED_MODELS, reason="A30 SDK required")
+@pytest.mark.parametrize("rig", ["A30"], indirect=True)
+@pytest.mark.parametrize("name", ("voltage_limits", "temperature_limits"))
+def test_a30_limit_setter_over_dds_then_reads_fresh_device_value(rig, name):
+    client = rig.consumer.create_client(SetRawValues, f"/linkerbot_hand/set_{name}")
+    try:
+        rig.spin_until(client.service_is_ready)
+        future = client.call_async(SetRawValues.Request(raw=[80.0] * 21))
+        rig.spin_until(future.done)
+        assert future.result().accepted, future.result().message
+        rig.spin_until(lambda: any(message[0] == "write" for message in rig.peer.sent))
+        assert ("write", CommandSemantic(name), (80,) * 21) in rig.peer.sent
+        rig.peer.value = 81
+        response = rig.call(TelemetrySemantic(name))
+        assert response.success, response.message
+        assert list(response.raw) == [81] * 21
+        assert response.unit == (
+            "degree_celsius" if name == "temperature_limits" else "count"
+        )
+    finally:
+        rig.consumer.destroy_client(client)

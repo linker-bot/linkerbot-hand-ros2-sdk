@@ -172,6 +172,23 @@ def _force_layout(capabilities, field, units, information):
         return result
     matrix = len(telemetry.shape) == 3
     rows, columns = telemetry.shape[-2:] if matrix else (0, 0)
+    if telemetry.max_matrix_cells is not None:
+        return [
+            {
+                "sensor_name": name,
+                "unit": telemetry.raw_unit or "",
+                "encoding": telemetry.raw_encoding,
+                "element_count": rows * columns,
+                "component_count": 1,
+                "rows": rows,
+                "columns": columns,
+            }
+            for name, (rows, columns) in zip(
+                field.sensor_names,
+                telemetry.matrix_shapes or ((0, 0),) * len(field.sensor_names),
+                strict=True,
+            )
+        ]
     return [
         {
             "sensor_name": name,

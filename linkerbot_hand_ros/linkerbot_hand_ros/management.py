@@ -28,6 +28,7 @@ from linkerbot_hand.capabilities.types import DeviceCapabilities
 from rclpy.callback_groups import CallbackGroup, MutuallyExclusiveCallbackGroup
 from rclpy.lifecycle import LifecycleNode
 
+from linkerbot_hand_msgs import srv as ros_services
 from linkerbot_hand_msgs.msg import HandRawCommand
 from linkerbot_hand_msgs.srv import (
     GetDeviceInfo,
@@ -45,6 +46,7 @@ from .command_router import (
     DiscreteOperation,
     RoutedCommand,
     route_discrete_operation,
+    route_force_set_angles,
     route_raw_command,
 )
 from .conversion import (
@@ -63,12 +65,18 @@ _CONFIG_SETTERS = {
     "accelerations": CommandSemantic.ACCELERATIONS,
     "motion_times": CommandSemantic.MOTION_TIMES,
     **_STALL_SETTERS,
+    "stall_hold_torques": CommandSemantic.STALL_HOLD_TORQUES,
     "limit_compensations": CommandSemantic.LIMIT_COMPENSATIONS,
     "position_kp": CommandSemantic.POSITION_KP,
     "position_kd": CommandSemantic.POSITION_KD,
     "torque_kd": CommandSemantic.TORQUE_KD,
 }
 _RAW_GETTERS = {
+    TelemetrySemantic.CONFIGURED_ANGLES: "get_configured_angles",
+    TelemetrySemantic.CONFIGURED_TORQUES: "get_configured_torques",
+    TelemetrySemantic.STALL_HOLD_TORQUES: "get_stall_hold_torques",
+    TelemetrySemantic.STALL_DETECTION_TIMES: "get_stall_detection_times",
+    TelemetrySemantic.STALL_THRESHOLDS: "get_stall_thresholds",
     TelemetrySemantic.CONFIGURED_SPEEDS: "get_configured_speeds",
     TelemetrySemantic.CONFIGURED_ACCELERATIONS: "get_configured_accelerations",
     TelemetrySemantic.CURRENT_LIMITS: "get_current_limits",
@@ -79,6 +87,13 @@ _RAW_GETTERS = {
     TelemetrySemantic.POSITION_KD: "get_position_kd",
     TelemetrySemantic.TORQUE_KD: "get_torque_kd",
 }
+
+# These optional SDK channels use the existing low-frequency raw services.
+for _name in ("voltage_limits", "temperature_limits"):
+    if (_command := CommandSemantic.__members__.get(_name.upper())) is not None:
+        _CONFIG_SETTERS[_name] = _command
+    if (_telemetry := TelemetrySemantic.__members__.get(_name.upper())) is not None:
+        _RAW_GETTERS[_telemetry] = f"get_{_name}"
 
 
 class ManagementInterface:
@@ -204,6 +219,15 @@ class ManagementInterface:
                     value, request, response
                 ),
             )
+        if getattr(operations, "force_set_angles", False) and hasattr(
+            ros_services, "ForceSetAngles"
+        ):
+            self._add_service(
+                ros_services.ForceSetAngles,
+                "~/force_set_angles",
+                self._force_set_angles,
+                callback_group=self._node.default_callback_group,
+            )
         for operation in DiscreteOperation:
             if not getattr(operations, operation.value):
                 continue
@@ -279,7 +303,7 @@ class ManagementInterface:
                 return response
             try:
                 timeout = self._request_timeout(request.timeout_s)
-                info, generation = self._worker.call(
+                info, _ = self._worker.call(
                     "get_sensor_info",
                     lambda: self._read_in_generation(
                         lambda: self._device().get_sensor_info(timeout=timeout)
@@ -287,7 +311,6 @@ class ManagementInterface:
                     timeout_s=_worker_timeout(timeout),
                 )
                 response.sensors = sensor_info_to_messages(info)
-                response.connection_generation = generation
                 response.success = True
                 response.message = "sensor information available"
             except Exception as error:
@@ -407,27 +430,24 @@ class ManagementInterface:
         request: SetRawValues.Request,
         response: SetRawValues.Response,
     ) -> SetRawValues.Response:
-        driver_received_at = time.monotonic()
-        with self._gate.admit() as admitted:
-            if not self._require_ready(admitted, response, accepted_field=True):
-                return response
-            try:
-                routed = route_raw_command(
-                    self._device(),
-                    _CONFIG_SETTERS[name],
-                    HandRawCommand(
-                        user_sequence=request.user_sequence,
-                        raw=request.raw,
-                    ),
-                    require_client_id=False,
-                )
-                self._track(routed, driver_received_at)
-                response.accepted = True
-                response.command_id = routed.handle.command_id
-                response.message = "command accepted; delivery is asynchronous"
-            except Exception as error:
-                _set_failure(response, error, accepted_field=True)
-            return response
+        return self._submit_command(
+            lambda: route_raw_command(
+                self._device(),
+                _CONFIG_SETTERS[name],
+                HandRawCommand(user_sequence=request.user_sequence, raw=request.raw),
+                require_client_id=False,
+            ),
+            response,
+        )
+
+    def _force_set_angles(
+        self,
+        request: ros_services.ForceSetAngles.Request,
+        response: ros_services.ForceSetAngles.Response,
+    ) -> ros_services.ForceSetAngles.Response:
+        return self._submit_command(
+            lambda: route_force_set_angles(self._device(), request), response
+        )
 
     def _submit_discrete(
         self,
@@ -435,12 +455,19 @@ class ManagementInterface:
         _request: SubmitCommand.Request,
         response: SubmitCommand.Response,
     ) -> SubmitCommand.Response:
+        return self._submit_command(
+            lambda: route_discrete_operation(self._device(), operation), response
+        )
+
+    def _submit_command(
+        self, submit: Callable[[], RoutedCommand], response: Any
+    ) -> Any:
         driver_received_at = time.monotonic()
         with self._gate.admit() as admitted:
             if not self._require_ready(admitted, response, accepted_field=True):
                 return response
             try:
-                routed = route_discrete_operation(self._device(), operation)
+                routed = submit()
                 self._track(routed, driver_received_at)
                 response.accepted = True
                 response.command_id = routed.handle.command_id

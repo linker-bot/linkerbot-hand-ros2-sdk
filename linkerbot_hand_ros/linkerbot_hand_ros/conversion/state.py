@@ -9,6 +9,7 @@ from typing import Protocol
 
 from linkerbot_hand import (
     AngleSample,
+    FaultSample,
     ForceFieldSample,
     SampleMeta,
     ValidationError,
@@ -69,6 +70,23 @@ def sample_header(meta: SampleMeta) -> Header:
     header.stamp.sec = meta.collected_at.sec
     header.stamp.nanosec = meta.collected_at.nanosec
     return header
+
+
+def fault_state_to_message(
+    sample: FaultSample, names: tuple[str, ...]
+) -> ros_messages.HandFaultState:
+    """Preserve each decoded condition and its SDK explanation, including unknowns."""
+    return ros_messages.HandFaultState(
+        header=sample_header(sample.meta),
+        joints=[
+            ros_messages.HandJointFault(
+                joint_name=name, codes=list(codes), descriptions=list(descriptions)
+            )
+            for name, codes, descriptions in zip(
+                names, sample.fault_statuses, sample.descriptions, strict=True
+            )
+        ],
+    )
 
 
 def state_telemetry_to_message(

@@ -24,3 +24,23 @@ it('shows decoded device faults alongside transport counters', () => {
   expect(html).toContain('over_current: 过流');
   expect(html).toContain('总线错误');
 });
+
+it.each([
+  [false, 5, false, 0, 0.2, '连接已断开'],
+  [true, 0, false, 0, 0.2, '查询已关闭'],
+  [true, 5, true, 0, 0.2, '查询设置未确认'],
+  [true, 5, false, 0, 3.1, '诊断已过期'],
+  [true, 5, false, 3, 0.2, '诊断已过期'],
+  [true, 5, false, 0, undefined, '等待有效故障诊断'],
+] as const)('rejects cached normal status: connected=%s rate=%s uncertain=%s level=%s age=%s',
+  (connected, faults_hz, polling_uncertain, level, age_s, reason) => {
+    const device = { connection: { faults_hz, polling_uncertain }, faults: { message: '设备正常', level, age_s } } as unknown as Device;
+    const html = renderToStaticMarkup(<Diagnostics device={device} connected={connected} />);
+    expect(html).toContain(reason);
+    expect(html).not.toContain('设备正常');
+  });
+
+it('keeps a fresh normal diagnosis visible for a connected legacy driver', () => {
+  const device = { connection: {}, faults: { message: '设备正常', level: 0, age_s: 0.1 } } as unknown as Device;
+  expect(renderToStaticMarkup(<Diagnostics device={device} />)).toContain('设备正常');
+});

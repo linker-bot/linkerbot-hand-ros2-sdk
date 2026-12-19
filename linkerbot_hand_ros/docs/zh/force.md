@@ -83,7 +83,7 @@ force_px_hz=5` 时也只产生最高 20 Hz 的同一查询，而非 50 Hz；返�
 ros2 service call /linkerbot_hand/get_sensor_info linkerbot_hand_msgs/srv/GetSensorInfo '{timeout_s: 1.0}'
 ```
 
-返回 success、connection_generation、sensors、error_code、message。每个 sensor 的 sensor_name 标识槽位；sensor_type 为型号（未知为空字符串）；rows/columns/layout 是按行展开的静态 0/1 矩阵；fields 为已支持的数据字段名。未知布局 rows=columns=0、layout=[]，不代表没有受力。仅有类型、尚未支持数据分片的传感器 fields=[]，不承诺可读取其触觉。
+返回 success、sensors、error_code、message。连接代次校验仍在内部执行，响应不再暴露连接计数。每个 sensor 的 sensor_name 标识槽位；sensor_type 为型号（未知为空字符串）；rows/columns/layout 是按行展开的静态 0/1 矩阵；fields 为已支持的数据字段名。未知布局 rows=columns=0、layout=[]，不代表没有受力。仅有类型、尚未支持数据分片的传感器 fields=[]，不承诺可读取其触觉。
 
 ```python
 from linkerbot_hand_msgs.srv import GetSensorInfo

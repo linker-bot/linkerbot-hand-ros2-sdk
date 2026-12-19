@@ -49,7 +49,7 @@ colcon 复用 Ubuntu 提供的 setuptools/wheel，不要用 pip 升级这个构�
 
 ## 2. 安装最新 main 源码
 
-克隆需要 Gitea 访问权限。先安装 Transport 和 Hand Python，再一起构建 ROS 消息包、驱动和 GUI。
+先从 GitHub 公开仓库安装 Transport 和 Hand Python，再一起构建 ROS 消息包、驱动和 GUI。
 已有源码目录请按[更新指南](update.md)操作。
 
 ```bash

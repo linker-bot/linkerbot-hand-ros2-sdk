@@ -1,10 +1,12 @@
 # Message fields
 
-This version requires the matching minimal SDK contract (`SampleTimestamp`, raw/meta and clock injection), provided by [SDK PR #248](https://github.com/linker-bot/linkerbot-hand-python-sdk/pulls/248). A matching Python package version alone does not establish compatibility; use that branch until it is merged, rather than an SDK main that still has the previous contract.
+Use the [matching SDK sources](quick_start.md) for `SampleTimestamp`, raw/meta, clock injection and RS485 discovery. The [CI dependency list](../../.github/ci-dependencies.json) records the exact Transport and Hand revisions used for compatibility tests.
 
 Version 3.0 changes the ROSIDL ABI. Stop old nodes and rebuild messages, driver, Web and downstream consumers together in a fresh workspace. Do not overlay old installed interfaces.
 
 ## Default state
+
+`GetSensorInfo` responses now contain `success`, `sensors`, `error_code` and `message`; `connection_generation` is removed. Rebuild the message package, driver, Web and generated service clients together. The driver still rejects sensor-information reads that cross a connection change.
 
 Angles (`HandJointState`) and measured speed, current, torque, temperature and voltage (`HandStateTelemetry`) use `header`, `unit`, `raw`, in that order. `unit` is a string copied from the SDK sample; an empty string means unknown. Readings are not rescaled. `HandDeviceInfo` on the topic and in `get_device_info.info` has neither `meta` nor `header`.
 
@@ -26,7 +28,9 @@ All `state/force_*` topics use `HandForceField`: `header, rows, cols, units, lay
 
 The duplicate tactile/tactile_sensors/normal_force_resultant/state/force outputs and their six custom message types are removed. Subscribe to force_fn/force_fns or the corresponding named field. Static sensor type, occupancy and supported fields come from get_sensor_info; Web uses the same source. Independent scalar updates retain old matrix timestamps. FnS is never manufactured by summing Fn. See [tactile data](force.md).
 
-Decoded faults use standard `/diagnostics`, named `<driver full name>: faults`. Missing or stale acquisitions produce STALE; unknown faults remain faults. The old faults/fault_statuses custom topics and message types are removed. faults_hz controls acquisition; diagnostic_rate_hz controls publication. Diagnostics read the latest SDK cache without device I/O, independently of state publication; `publish_rate_hz=0` does not pause fault diagnostics.
+O30 HOP 0.0.4 publishes `HandFaultState` on `~/state/faults` (best effort, depth 1, once per acquisition). The header carries the acquisition time. Each `HandJointFault` in `joints[]` contains `joint_name`, decoded `codes[]` and corresponding Chinese `descriptions[]`, without raw bytes. Both lists are empty for a joint reporting no faults.
+
+Standard `/diagnostics` retains the `<driver full name>: faults` summary. Missing or stale acquisitions produce STALE; unknown faults remain faults. Both outputs share the SDK cache without extra device I/O. `faults_hz` controls acquisition and `diagnostic_rate_hz` controls diagnostics. Setting `publish_rate_hz=0` pauses state publication but not diagnostics.
 
 ## Command summaries
 
