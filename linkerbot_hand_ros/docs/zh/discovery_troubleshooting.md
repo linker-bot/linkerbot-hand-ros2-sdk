@@ -38,7 +38,9 @@ activate failed: [identity_mismatch] ... (node=/left_hand/linkerbot_hand backend
 
 - `discovery_config=...` 指向高级扫描设置；`deployment_config=...` 指向可复用部署。`hands[0]` 为从 0 开始的列表位置，后面的 namespace 定位角色。检查未知/重复字段、参数类型、namespace 和接口冲突。
 - 高级设置须用 `discovery_config`，schema/version 1 的部署须用 `config`，不能作为 ROS `--params-file`。ROS 参数文件支持 launch substitution。
-- `output already exists` 在扫描前拒绝；复用文件使用 `config:=...`，重新发现使用新的 output 路径。写失败时检查父目录存在及写权限，不删除原文件来绕过保护。
+- 要保留手动编辑的绑定，请使用日志打印的 `config:=` 命令。再次运行 `discover:=true` 时，若部署变化，会先备份再替换。原角色可在 `.bak` 备份中查看。
+- 出现 `.generated.yaml` 表示同名文件不是有效的发现部署，原件已保留。复用时请用日志打印的实际路径。
+- 保存失败时，检查父目录和写权限，输出路径不能是目录或符号链接。若扫描期间其他进程写入了该文件，先核对内容再重试。保存失败时不会激活设备。
 
 ## `unavailable`：指定接口没有枚举到
 
@@ -93,7 +95,7 @@ Windows 用 DLL devNum 作为 device_index，channel_index 为 0，不填写 Lin
 
 ## `identity_mismatch` 或保存角色匹配失败
 
-激活/恢复的身份不符会拒绝控制。检查 node/namespace、接口、request/response ID、L30 Node ID 和原始 cause；文件匹配失败还显示保存的 `match` 条件。核对是否换手、换线、升级固件或编辑了选择条件，有序 cleanup 后重新发现并确认角色；不要删除身份条件来让错误设备通过。新生成文件使用新路径，保留原配置供核对。
+激活/恢复的身份不符会拒绝控制。检查 node/namespace、接口、request/response ID、L30 Node ID 和原始 cause；文件匹配失败还显示保存的 `match` 条件。核对是否换手、换线、升级固件或编辑了选择条件，有序 cleanup 后重新发现并确认角色；不要删除身份条件来让错误设备通过。可将新部署与备份对照，或指定其他 `output` 路径以保留原文件。
 
 模板中没有序列号的绑定只能提供型号/侧别/接口/端点约束，不能保证永久物理身份；生产部署优先生成现场文件。实机仍需独立验收。
 

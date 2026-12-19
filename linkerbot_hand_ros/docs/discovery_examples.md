@@ -64,11 +64,17 @@ Recommended flow for real bindings:
 ```bash
 ros2 launch linkerbot_hand_ros multi_hand.launch.py discover:=true \
   channels:=can0,can1 output:=./hands-lab.yaml
-# Orderly deactivate, cleanup and exit before starting the next process.
+# Deactivate, clean up and exit. Use the config:= command printed above.
 ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=./hands-lab.yaml
 ```
 
-Generated files retain available identity constraints, observed endpoints, namespaces and per-hand parameters. New devices are not added and existing output is not overwritten. For another backend, generate using its settings template, e.g. `discover:=true discovery_config:=/actual/path/discovery-pcan-fd.yaml output:=./hands-pcan.yaml`.
+`config:=` rechecks saved identities and endpoints without adding new hands or
+rewriting namespaces and parameters. Repeat `discover:=true` to rescan instead.
+If the deployment changes, the previous file is backed up as `hands-lab.yaml.bak`.
+If `hands-lab.yaml` is an unrelated file, use the printed path instead, e.g.
+`config:=./hands-lab.generated.yaml`. See [output rules](discovery.md).
+
+For another backend, generate using its settings template, e.g. `discover:=true discovery_config:=/actual/path/discovery-pcan-fd.yaml output:=./hands-pcan.yaml`.
 
 The templates fix explicit channels. To use automatic MiniCANFD enumeration, omit
 global channel filters and Linux channel layouts as described in [connection](manual_connection.md#minicanfd).

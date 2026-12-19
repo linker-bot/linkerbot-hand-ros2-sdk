@@ -46,7 +46,11 @@ activate failed: [identity_mismatch] ... (node=/left_hand/linkerbot_hand backend
 
 `discovery_config=...` identifies advanced settings; `deployment_config=...` identifies a deployment. `hands[0]` is a zero-based list index followed by the affected namespace. Check unknown/duplicate keys, parameter types and namespace/interface conflicts.
 
-Settings use `discovery_config`; schema/version 1 deployments use `config`, not ROS `--params-file`. Existing ROS parameter files retain their launch-substitution behavior. An existing output is refused before scanning: reuse it with `config` or select a new output. For write failures check the parent directory and permissions; retain the original file.
+Settings use `discovery_config`; schema/version 1 deployments use `config`, not ROS `--params-file`. Existing ROS parameter files retain their launch-substitution behavior.
+
+- To keep edited bindings, use the logged `config:=` command. Running `discover:=true` again backs up a changed deployment before replacing it. Check the `.bak` file for the previous roles.
+- A `.generated.yaml` path means the requested name was occupied by a file that was not a valid deployment. The original is intact. Use the actual path in the log.
+- If saving fails, check the parent directory and permissions. Choose a regular file path, not a directory or symbolic link. If another process wrote the file during discovery, check its contents before retrying. A failed save prevents activation.
 
 ## `unavailable`: an explicitly requested interface was not enumerated
 
@@ -102,7 +106,7 @@ Normal logs give a short cleanup cause; DEBUG retains the original interface/pro
 
 ## `identity_mismatch` or a saved role that does not match
 
-Activation/recovery refuse the changed identity. Inspect node/namespace, interface, request/response IDs, L30 Node ID and cause. Saved-role errors also show the expected `match`. Check hand/wiring/firmware changes or edited constraints, then orderly cleanup and explicitly rediscover/reconfirm the role. Do not remove identity conditions to accept the wrong device. Generate a new output path and retain the original for comparison.
+Activation/recovery refuse the changed identity. Inspect node/namespace, interface, request/response IDs, L30 Node ID and cause. Saved-role errors also show the expected `match`. Check hand/wiring/firmware changes or edited constraints, then orderly cleanup and explicitly rediscover/reconfirm the role. Do not remove identity conditions to accept the wrong device. Compare the new deployment with the backup or choose a separate `output` path to keep the original in place.
 
 Templates without serial identities constrain model/side/interface/endpoint only; they do not guarantee permanent physical identity. Prefer deployments generated from the installation. Verify bindings against the connected hardware.
 

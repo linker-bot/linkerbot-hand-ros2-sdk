@@ -16,7 +16,7 @@ ros2 launch linkerbot_hand_ros hand.launch.py \
 # Exactly one unique verified hand, keeping /linkerbot_hand
 ros2 launch linkerbot_hand_ros hand.launch.py discover:=true
 
-# All verified hands in scope, save ./hands.yaml, then activate the group
+# Discover all verified hands in scope, save the deployment, then activate the group
 ros2 launch linkerbot_hand_ros multi_hand.launch.py discover:=true
 ```
 
@@ -59,21 +59,31 @@ endpoints on a selected channel, duplicate bindings or unresolved probe cleanup
 block startup. Any selected node activation failure rolls back the group.
 Discovery startup failures return a nonzero launch exit status for scripts.
 
-## Save once, reuse fixed roles
+## Rescan or reuse fixed roles
 
 ```bash
 ros2 launch linkerbot_hand_ros multi_hand.launch.py \
   discover:=true channels:=can0,can1 output:=./hands-lab.yaml
 
-# Deactivate, cleanup and exit the first launch before reusing the file.
+# Deactivate, clean up and exit first. Use the path printed by discovery.
 ros2 launch linkerbot_hand_ros multi_hand.launch.py config:=./hands-lab.yaml
 ```
 
-Default output is `hands.yaml` in the launch working directory; its absolute path
-is printed. Existing files are rejected before scanning. Export is atomic and
-never overwrites a file, including a creation race. A required write failure
-prevents activation. Saving and activation are reported separately; the saved
-configuration remains available if later activation fails.
+`discover:=true` rescans on each launch, even when `output` already exists.
+The same rules apply to the default `./hands.yaml` and any explicit path:
+
+| Output before discovery | Result |
+|---|---|
+| Missing | Create the file atomically. |
+| Valid deployment, same settings and bindings | Reuse it without rewriting. |
+| Valid deployment, different settings or bindings | Back up the original contents to `hands.yaml.bak` (then `hands.yaml.bak.1`, etc.) before atomically replacing the deployment. |
+| Other regular file | Keep it intact. Save to `hands.generated.yaml`, then `hands.generated-1.yaml`, etc., reusing a matching deployment if available. |
+
+The log shows the actual absolute path and a `config:=` command to copy.
+Use that command to keep edited roles and parameters: it reads the deployment
+without updating it. Discovery rejects directories and symbolic links as output
+and protects files created or changed during the scan. A save failure prevents
+activation. If activation fails afterwards, the saved file remains available.
 
 `config` accepts ROS parameter files and generated discovery deployments.
 Discovery deployments use `schema: linkerbot_hand_ros.discovery`, `version: 1`, `autostart`,
