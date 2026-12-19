@@ -1,16 +1,18 @@
-"""Discovery selection, stable deployment bindings and no-overwrite YAML export."""
+"""Discovery selection, stable deployment bindings and atomic YAML export."""
 
 from __future__ import annotations
 
 import os
 import shlex
+import stat
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, replace
+from itertools import count
 from pathlib import Path
 
 import yaml
-from linkerbot_hand import HandSide, TransportKind, ValidationError
+from linkerbot_hand import HandError, HandSide, TransportKind, ValidationError
 from linkerbot_hand.capabilities.registry import get_declared_capabilities
 from linkerbot_hand.capabilities.types import DeviceCapabilities
 from linkerbot_hand.discovery import (
@@ -263,16 +265,80 @@ def output_path(value: str) -> Path:
     if not isinstance(value, str) or not value.strip():
         raise ValidationError("output must be a non-empty path")
     path = Path(value).expanduser().absolute()
-    if path.exists() or path.is_symlink():
-        raise ValidationError(
-            f"output already exists: {path}; use config:={path} or a new output path"
-        )
     if not path.parent.is_dir():
         raise ValidationError(f"output directory does not exist: {path.parent}")
     return path
 
 
-def save_deployment(path: Path, deployment: Deployment) -> None:
+def output_revision(path: Path) -> tuple[int, ...] | None:
+    """Remember the file present before discovery, never a symlink target."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValidationError(
+            f"output must be a regular file, not a symlink or directory: {path}"
+        )
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@dataclass(frozen=True, slots=True)
+class SavedDeployment:
+    path: Path
+    unchanged: bool = False
+    backup: Path | None = None
+
+
+def _existing_deployment(path: Path) -> Deployment | None:
+    try:
+        return load_deployment(path)
+    except HandError:
+        # An unrecognized file is never authorization to replace it.
+        return None
+
+
+def _save_alternative(path: Path, deployment: Deployment) -> SavedDeployment:
+    """Reuse an equal generated file, but never replace a sibling."""
+    for index in count():
+        suffix = f"-{index}" if index else ""
+        candidate = path.with_name(f"{path.stem}.generated{suffix}{path.suffix}")
+        if candidate.is_symlink():
+            continue
+        if candidate.is_file():
+            if _existing_deployment(candidate) == deployment:
+                return SavedDeployment(candidate, unchanged=True)
+            continue
+        try:
+            return save_deployment(candidate, deployment)
+        except FileExistsError:
+            continue
+
+
+def _backup_deployment(path: Path) -> Path:
+    for index in count():
+        suffix = f".{index}" if index else ""
+        backup = path.with_name(f"{path.name}.bak{suffix}")
+        try:
+            os.link(path, backup, follow_symlinks=False)
+            return backup
+        except FileExistsError:
+            continue
+
+
+def save_deployment(
+    path: Path, deployment: Deployment, *, previous: tuple[int, ...] | None = None
+) -> SavedDeployment:
+    """Create only, unless this launch observed an existing file before scanning."""
+    if previous is not None:
+        if output_revision(path) != previous:
+            raise ValidationError(f"output changed during discovery: {path}")
+        existing = _existing_deployment(path)
+        if existing is None:
+            return _save_alternative(path, deployment)
+        if existing == deployment:
+            return SavedDeployment(path, unchanged=True)
+
     document = {
         "schema": SCHEMA,
         "version": 1,
@@ -296,8 +362,17 @@ def save_deployment(path: Path, deployment: Deployment) -> None:
             yaml.safe_dump(document, stream, sort_keys=False, allow_unicode=True)
             stream.flush()
             os.fsync(stream.fileno())
-        # Atomic publication with EEXIST, even if another process won the race.
-        os.link(temporary, path)
+        if previous is None:
+            # Keep exclusive publication if another process created the file.
+            os.link(temporary, path)
+            return SavedDeployment(path)
+        if output_revision(path) != previous:
+            raise ValidationError(f"output changed during discovery: {path}")
+        backup = _backup_deployment(path)
+        if output_revision(backup) != previous or output_revision(path) != previous:
+            raise ValidationError(f"output changed during backup: {path}")
+        os.replace(temporary, path)
+        return SavedDeployment(path, backup=backup)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

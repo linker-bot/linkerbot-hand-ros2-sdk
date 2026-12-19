@@ -19,9 +19,16 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "config",
                 default_value="",
-                description="ROS parameter YAML or generated discovery deployment; empty uses packaged multi_hand.yaml",
+                description=(
+                    "Load a ROS parameter YAML or saved deployment without rewriting it; "
+                    "empty uses packaged multi_hand.yaml"
+                ),
             ),
-            DeclareLaunchArgument("discover", default_value="false"),
+            DeclareLaunchArgument(
+                "discover",
+                default_value="false",
+                description="Rescan for hands and save the deployment; cannot be used with config",
+            ),
             DeclareLaunchArgument(
                 "channels",
                 default_value="",
@@ -35,7 +42,11 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "output",
                 default_value="",
-                description="Discovery output YAML; empty uses ./hands.yaml, never overwritten",
+                description=(
+                    "Discovery output (default: ./hands.yaml). Reuse unchanged deployments, "
+                    "back up changed ones before replacement, and save alongside other files. "
+                    "See the log for the actual path and config:= command."
+                ),
             ),
             DeclareLaunchArgument(
                 "autostart",
