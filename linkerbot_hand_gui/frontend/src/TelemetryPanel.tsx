@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ageText, finite, format, jointLabel, regionPeak, tactileRegions } from './data';
 import { faultSummary } from './faultSummary';
 import type { Device, Send } from './types';
@@ -112,38 +112,58 @@ export function rateChanges(device: Device, drafts: Record<string, string>, rows
   return rates;
 }
 
+type Submission = { epoch: string; rates: Record<string, number>; confirmed: boolean };
+
+// The command result and the next state snapshot travel independently.
+// Keep the accepted rates over old snapshots only; a new epoch wins.
+export function pollingView(device: Pick<Device, 'epoch' | 'connection'>, submission: Submission | null) {
+  const syncing = submission?.confirmed && submission.epoch === device.epoch;
+  return {
+    busy: submission !== null && (!submission.confirmed || syncing),
+    connection: syncing ? { ...device.connection, ...submission.rates } : device.connection,
+  };
+}
+
 export function TelemetryPanel({ device, connected, send, notify }: Props) {
   const [selected, select] = useState('');
   const [drafts, setDrafts] = useState<Record<string,string>>({});
-  const [busy, setBusy] = useState(false);
+  const [submission, setSubmission] = useState<Submission | null>(null);
+  const inFlight = useRef(false);
+  const { busy, connection } = pollingView(device, submission);
   const rows = telemetryRows(device);
   const row = rows.find(r => r.key === selected) ?? rows[0];
-  const disabled = !connected || busy || device.busy || !device.connection.polling_configurable || Boolean(device.connection.angle_echo_test);
+  const disabled = !connected || device.busy || !device.connection.polling_configurable || Boolean(device.connection.angle_echo_test);
   async function apply() {
-    if (disabled) return;
+    if (disabled || busy || inFlight.current) return;
     try {
       const rates = rateChanges(device, drafts, rows);
       if (!Object.keys(rates).length) return;
-      setBusy(true);
+      const pending = { epoch: device.epoch, rates, confirmed: false };
+      inFlight.current = true;
+      setSubmission(pending);
       const result = await send(device, 'polling', { rates });
-      if (result.ok) setDrafts({});
+      setSubmission(result.ok ? { ...pending, confirmed: true } : null);
+      if (result.ok) setDrafts(current => Object.fromEntries(
+        Object.entries(current).filter(([key, text]) => !(key in rates) || text !== drafts[key])
+      ));
       notify(result.ok ? '轮询频率已应用' : result.error || '驱动未确认设置，请核对状态');
     } catch (error) {
+      setSubmission(null);
       notify(error instanceof Error ? error.message : '查询配置失败');
-    } finally { setBusy(false); }
+    } finally { inFlight.current = false; }
   }
   return <div className="telemetry-grid">
     <section className="surface telemetry-rates">
       <div className="surface-header"><h2>采样频率</h2><span className="muted">0 Hz 关闭轮询</span></div>
       <div className="rate-grid rate-caption"><span>状态通道</span><span>请求 Hz</span><span>实测 Hz</span></div>
       {rows.map(r => {
-        const key = r.rate, value = key && device.connection[key];
+        const key = r.rate, value = key && connection[key];
         return <div className={`rate-grid ${r === row ? 'selected' : ''}`} key={r.key}>
           <button type="button" title={r.rate} aria-pressed={r === row} onClick={() => select(r.key)}>
             <i className={Number(value) > 0 ? 'dot online' : 'dot'} />{r.label}
           </button>
           {key && finite(value) ? <>
-            <input aria-label={r.label + '查询频率'} type="number" min={0} step="any" disabled={disabled}
+            <input aria-label={r.label + '查询频率'} type="number" min={0} step="any" disabled={disabled} readOnly={busy}
               value={drafts[key] ?? String(value)} className={key in drafts ? 'edited' : ''}
               onFocus={() => select(r.key)}
               onChange={e => setDrafts({ ...drafts, [key]: e.target.value })} />
@@ -153,7 +173,7 @@ export function TelemetryPanel({ device, connected, send, notify }: Props) {
       })}
       {!row && <p>等待驱动声明可用通道…</p>}
       <div className="rate-actions">
-        <button className="button primary" disabled={disabled || !Object.keys(drafts).length}
+        <button className="button primary" disabled={disabled || busy || !Object.keys(drafts).length}
           onClick={() => void apply()}>{busy ? '应用中…' : '应用轮询设置'}</button>
         <button className="button" disabled={busy || !Object.keys(drafts).length} onClick={() => setDrafts({})}>撤销编辑</button>
       </div>

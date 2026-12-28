@@ -5,9 +5,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import URDFLoader, { type URDFRobot } from 'urdf-loader';
-import { createPad, paintPad } from './tactilePad';
+import { createPad, paintRegion } from './tactilePad';
 import type { Device, Region } from './types';
-import { color, finite, modelJointAngle, regionPeak } from './data';
+import { liveAngles, modelJointAngle } from './data';
 
 function dispose(object: THREE.Object3D) {
   object.traverse(child => {
@@ -158,31 +158,26 @@ export default function ModelView({ device, regions, minimum, maximum, heat }: {
       const current = latest.current;
       if (robot && current !== applied) {
         applied = current;
-        const angles = current.device.streams.angles;
-        const pose = JSON.stringify([angles?.data.raw, angles?.stale, current.device.epoch, current.device.model.binding]);
-        if (pose !== previousPose && angles && BigInt(angles.data.meta.sequence) > 0n && !angles.stale) {
+        const angles = liveAngles(current.device);
+        const pose = JSON.stringify([angles?.raw, current.device.model.binding]);
+        if (pose !== previousPose && angles) {
           dirty = true;
           for (const binding of current.device.model.binding || []) {
-            const angle = modelJointAngle(binding, angles.data, current.device.description?.joints);
+            const angle = modelJointAngle(binding, angles, current.device.description?.joints);
             if (angle !== undefined) robot.setJointValue(binding.joint, angle);
           }
         }
         previousPose = pose;
         const heatState = current.heat ? JSON.stringify([current.minimum, current.maximum,
-          current.regions.map(r => [r.finger, r.rows, r.columns, r.valid, r.stale, r.values])]) : 'off';
+          current.regions.map(r => [r.finger, r.rows, r.columns, r.layout, r.valid, r.stale, r.values])]) : 'off';
         if (heatState !== previousHeat) {
           for (const pad of pads.values()) pad.enabled.value = false;
           for (const [material, original] of originals) {
             if ('color' in material && material.color instanceof THREE.Color) material.color.copy(original);
           }
           if (current.heat) for (const region of current.regions) {
-            const pad = pads.get(region.finger);
-            if (pad && paintPad(pad, region, current.minimum, current.maximum)) continue;
-            if (current.device.description?.model.toUpperCase() === 'O6') continue;
-            const peak = regionPeak(region);
-            for (const material of regionMaterials.get(region.finger) || []) {
-              if ('color' in material && material.color instanceof THREE.Color) material.color.set(color(peak, current.minimum, current.maximum));
-            }
+            paintRegion(pads.get(region.finger), regionMaterials.get(region.finger),
+              region, current.minimum, current.maximum);
           }
           previousHeat = heatState; dirty = true;
         }
@@ -214,7 +209,7 @@ export default function ModelView({ device, regions, minimum, maximum, heat }: {
       {!url && <div className="model-message"><strong>暂无匹配模型</strong><span>{device.model.reason}</span></div>}
       {url && message && <div className={`model-message ${failed ? 'error' : ''}`} role="status">{message}</div>}
       {url && !message && <span className="stage-caption">拖动旋转 · 滚轮缩放</span>}
-      {url && device.streams.angles?.stale && <span className="stage-stale">角度反馈已过期 · 保留最后姿态</span>}
+      {url && !liveAngles(device) && <span className="stage-stale">{device.connection.angles_hz === 0 ? '角度查询已关闭 · 模型暂停跟随' : '等待有效角度反馈'}</span>}
     </div>
     <div className="model-footer"><span>{device.model.pose_note || '关节控制与触觉查询可独立使用'}</span>{heat && <span>{device.model.tactile_note}</span>}</div>
   </section>;

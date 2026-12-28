@@ -1,7 +1,28 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
-import { rateChanges, telemetryRows, TelemetryPanel } from './TelemetryPanel';
+import { pollingView, rateChanges, telemetryRows, TelemetryPanel } from './TelemetryPanel';
 import type { Device } from './types';
+
+it('keeps confirmed rates visible across stale snapshots until the new polling epoch', () => {
+  const device = { epoch: 'old', connection: { angles_hz: 40, current_hz: 2, force_hz: 20 } };
+  const rates = { angles_hz: 0, current_hz: 12.5 };
+  const submitted = { epoch: 'old', rates, confirmed: true };
+  const view = pollingView(device, submitted);
+  expect(view.busy).toBe(true);
+  expect(view.connection).toEqual({ ...rates, force_hz: 20 });
+  expect(device.connection.angles_hz).toBe(40);
+  const next = { ...device, epoch: 'new', connection: { ...rates, force_hz: 15 } };
+  expect(pollingView(next, submitted)).toEqual({ busy: false, connection: next.connection });
+  const external = { ...next, connection: { angles_hz: 30 } };
+  expect(pollingView(external, submitted).connection.angles_hz).toBe(30);
+});
+
+it('waits for the polling result if state arrives first and never reports an unconfirmed rate', () => {
+  const device = { epoch: 'new', connection: { angles_hz: 40 } };
+  const pending = { epoch: 'old', rates: { angles_hz: 20 }, confirmed: false };
+  expect(pollingView(device, pending)).toEqual({ busy: true, connection: device.connection });
+  expect(pollingView(device, null)).toEqual({ busy: false, connection: device.connection });
+});
 
 it('submits only edited, available rates and allows swapping tactile plans atomically', () => {
   const device = {

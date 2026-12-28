@@ -1,10 +1,10 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TactileFieldGuide } from './TactileFieldGuide';
 import { DirectionTrend } from './ForceDirection';
 import { YuanChuPoints } from './YuanChuPoints';
 import { createRoot } from 'react-dom/client';
 const ModelView = lazy(() => import('./ModelView'));
-import { ageText, color, connection, defaultTactileField, displayDevice, finite, format, jointLabel, protocol, regionKey, regionPeak, regionCells, deviceInfo, sensorModel, tactileRegions, title } from './data';
+import { ageText, color, connection, defaultTactileField, displayDevice, finite, format, jointLabel, liveAngles, protocol, regionKey, regionPeak, regionCells, deviceInfo, sensorModel, tactileRegions, title } from './data';
 import type { ReactNode } from 'react';
 import type { Device, Joint, Region, Runtime, Result, Send } from './types';
 import './style.css';
@@ -89,10 +89,12 @@ function useGateway() {
   return { devices, connected, connectionError, runtime, send, watch, refresh: () => { setConnected(false); setRevision(r => r + 1); } };
 }
 
-function JointRow({ joint, actual, target, disabled, send, cancel, percent }: {
+function JointRow({ joint, actual, target, disabled, send, cancel, percent, epoch }: {
+  epoch: string;
   percent: boolean; joint: Joint; actual: number | null; target: number | null; disabled: boolean; send: (value: number) => void; cancel: () => void;
 }) {
-  const [draft, setDraft] = useState<string | null>(null), changed = useRef(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  useLayoutEffect(() => setDraft(null), [epoch, disabled, percent]);
   const rawRange = joint.raw_angle_range;
   const range = percent ? { minimum: 0, maximum: 100, integer_only: false, has_step: true, step: 0.1 } : rawRange;
   actual = percent && finite(actual) ? toPercent(actual,joint) : actual;
@@ -101,20 +103,26 @@ function JointRow({ joint, actual, target, disabled, send, cancel, percent }: {
     const raw = percent ? fromPercent(value, joint) : value;
     if (finite(raw)) send(raw);
   };
-  const base = finite(target) ? target : finite(actual) ? actual : range.minimum;
-  const displayed = draft ?? String(base);
+  const span = range.maximum - range.minimum;
+  const fillPercent = finite(actual) && span > 0 && actual >= range.minimum && actual <= range.maximum
+    ? 100 * (actual - range.minimum) / span : null;
   const commit = (input: HTMLInputElement) => {
     if (!input.reportValidity()) return;
-    if (!disabled && changed.current && finite(input.valueAsNumber)) transmit(input.valueAsNumber);
-    changed.current = false; setDraft(null);
+    if (!disabled && draft !== null && finite(input.valueAsNumber)) transmit(input.valueAsNumber);
+    setDraft(null);
   };
   return <div className="joint-row">
     <label htmlFor={`joint-${joint.index}`} title={`${joint.name} · ${range.minimum}…${range.maximum}`}><span className="channel-index">{String(joint.index + 1).padStart(2, '0')}</span>{jointLabel(joint.name)}</label>
-    <input id={`joint-${joint.index}`} aria-label={`${jointLabel(joint.name)}目标滑块`} type="range" min={range.minimum} max={range.maximum} step={range.integer_only ? 1 : range.has_step ? range.step : 'any'} value={displayed} disabled={disabled}
-      onChange={e => { setDraft(e.target.value); if (!disabled) transmit(Number(e.target.value)); }}
-      onPointerUp={() => setDraft(null)} onPointerCancel={() => { cancel(); setDraft(null); }} onBlur={() => setDraft(null)} onKeyUp={() => setDraft(null)} />
-    <input aria-label={`${jointLabel(joint.name)}目标数值`} className="joint-number" type="number" min={range.minimum} max={range.maximum} step={range.integer_only ? 1 : 'any'} value={displayed} disabled={disabled}
-      onChange={e => { changed.current = true; setDraft(e.target.value); }} onKeyDown={e => { if (e.key === 'Enter') commit(e.currentTarget); if (e.key === 'Escape') { changed.current = false; setDraft(null); } }} onBlur={() => { changed.current = false; setDraft(null); }} />
+    <div className="joint-track">
+      <div className="feedback-rail" aria-hidden="true">
+        {fillPercent !== null && <span className="feedback-fill" style={{ width: fillPercent + '%' }} />}
+      </div>
+      {/* A rounded percentage can trigger a second change on release. Only input represents a new edit. */}
+      <input id={`joint-${joint.index}`} aria-label={`${jointLabel(joint.name)}目标滑块`} type="range" min={range.minimum} max={range.maximum} step={range.integer_only ? 1 : range.has_step ? range.step : 'any'} value={target ?? range.minimum} disabled={disabled}
+        data-empty={target === null || undefined} onInput={e => { if (!disabled) transmit(e.currentTarget.valueAsNumber); }} onPointerCancel={cancel} />
+    </div>
+    <input aria-label={`${jointLabel(joint.name)}目标数值`} className="joint-number" type="number" min={range.minimum} max={range.maximum} step={range.integer_only ? 1 : 'any'} value={draft ?? (finite(target) ? format(target) : '')} placeholder="—" disabled={disabled}
+      onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') commit(e.currentTarget); if (e.key === 'Escape') setDraft(null); }} onBlur={() => setDraft(null)} />
     <output aria-label={`${jointLabel(joint.name)}当前反馈`} className="actual">{format(actual)}</output>
   </div>;
 }
@@ -125,33 +133,45 @@ type ControlProps = {
 };
 type ForceMode = { enabled: boolean; error?: string };
 
-function Controls(props: ControlProps) {
-  // A polling edit also renews the epoch. Discard drafts and queued motion
-  // on every epoch, but keep the selected mode within this device connection.
+function Controls({ active, device, connected, send, notify, finger, percent, setFinger, setPercent }: ControlProps) {
   const [mode, setMode] = useState<ForceMode>({ enabled: false });
-  return <ControlSession key={props.device.epoch} {...props} mode={mode} setMode={setMode} />;
-}
-
-function ControlSession({ active, device, connected, send, notify, finger, percent, setFinger, setPercent, mode, setMode }:
-  ControlProps & { mode: ForceMode; setMode: (mode: ForceMode) => void }) {
   const [pausing, setPausing] = useState(false);
   const current = useRef(device); current.current = device;
   const mounted = useRef(false), blocked = useRef(false), pausingRef = useRef(false);
   const { enabled: forced, error: forceError } = mode;
   const available = device.interfaces?.services.includes('force_set_angles') ?? false;
   type Pose = 'open' | 'fist';
-  type Edit = ({ index: number; value: number } | { pose: Pose }) & { forced: boolean };
+  type Edit = ({ index: number; value: number } | { pose: Pose }) & { forced: boolean; epoch: string };
+  const [pending, setPending] = useState<Edit | null>(null);
+  const [accepted, setAccepted] = useState<Result | null>(null);
+  const feedback = liveAngles(device);
+  const raw = device.streams.angles?.data.raw ?? device.initial_angles;
+  const initial = raw?.length === device.description?.joints.length && raw?.every(finite) ? raw : null;
+  const targets = accepted?.values ?? device.target;
+  const [seed, setSeed] = useState(initial);
+  // Seed once, and discard a previous baseline on release or takeover.
+  useLayoutEffect(() => {
+    if (targets || device.busy || !initial) setSeed(null);
+    else if (!seed) setSeed(initial);
+  }, [initial, seed, targets, device.busy]);
+  const hasBaseline = !!(targets || initial);
   const queue = useRef<LiveTargets<Edit> | null>(null);
-  const disabled = !active || !connected || device.detail === false || !device.ready || device.paused || device.busy || pausing || Boolean(device.connection.angle_echo_test) || (forced && (!available || Boolean(forceError)));
+  const [switches, setSwitches] = useState<{ epoch: string; angles: boolean; force: boolean } | null>(null);
+  const changing = switches?.epoch === device.epoch ? switches : null;
+  const manualReady = device.manual_ready ?? device.ready;
+  const disabled = !active || !connected || device.detail === false || !manualReady || !!changing || device.paused || device.busy || pausing || Boolean(device.connection.angle_echo_test) || (forced && (!available || Boolean(forceError)));
   blocked.current = disabled || pausingRef.current;
   const callbacks = useRef({ send, notify }); callbacks.current = { send, notify };
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
-    const targets = new LiveTargets<Edit>(async ({ forced, ...fields }) => {
-      if (!mounted.current || blocked.current) return false;
+    const targets = new LiveTargets<Edit>(async edit => {
+      const { forced, epoch, ...fields } = edit;
+      if (!mounted.current || blocked.current || current.current.epoch !== epoch) return false;
       const before = current.current;
       const result = await callbacks.current.send(before, forced ? 'force_angle' : 'angle', fields);
       if (!mounted.current || before.epoch !== current.current.epoch) return false;
+      setPending(latest => latest === edit || !result.ok ? null : latest);
+      setAccepted(result.ok ? result : null);
       if (!result.ok) {
         const error = result.error || '发送失败，请重新操作';
         if (forced) { blocked.current = true; setMode({ enabled: true, error }); }
@@ -162,14 +182,29 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
     queue.current = targets;
     return () => { mounted.current = false; targets.close(); queue.current = null; };
   }, []);
-  useEffect(() => { if (disabled) queue.current?.clear(); }, [disabled]);
-  useEffect(() => { queue.current?.clear(); }, [finger,percent]);
+  const cancel = () => { queue.current?.clear(); setPending(null); };
+  // Invalidate old work without remounting the list or losing its scroll offset.
+  useLayoutEffect(() => { cancel(); setAccepted(null); }, [device.epoch]);
+  useLayoutEffect(cancel, [finger, percent]);
+  useLayoutEffect(() => { if (disabled) cancel(); }, [disabled]);
+  // A command reply may arrive before the WebSocket frame containing its target.
+  useLayoutEffect(() => {
+    if (accepted && (device.busy || device.paused ||
+      accepted.values?.every((v, i) => v === device.target?.[i]) ||
+      device.statuses.some(s => s.user_sequence === accepted.user_sequence && (s.stage === 4 || s.stage === 5)))) setAccepted(null);
+  }, [accepted, device.target, device.statuses, device.busy, device.paused]);
   const edit = (index: number, value: number) => {
-    if (!blocked.current) queue.current?.offer({ index, value, forced });
+    if (blocked.current || !hasBaseline) return;
+    const edit = { index, value, forced, epoch: device.epoch };
+    setPending(edit);
+    queue.current?.offer(edit);
   };
   const poseUnavailable = device.description?.pose_unavailable;
   const applyPose = (pose: Pose) => {
-    if (!blocked.current && poseUnavailable === '') queue.current?.offer({ pose, forced });
+    if (!blocked.current && poseUnavailable === '') {
+      setPending(null);
+      queue.current?.offer({ pose, forced, epoch: device.epoch });
+    }
   };
   const changeMode = async (enabled: boolean) => {
     if (pausingRef.current || (enabled && !available)) return;
@@ -197,7 +232,6 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
     await queue.current?.drain();
     if (!mounted.current) return;
     const result = await callbacks.current.send(current.current, action);
-    // Epoch changes remount Controls; report acceptance from the parent callback.
     callbacks.current.notify(result.ok ? `${action === 'enable' ? '使能' : '失能'}命令已提交，请查看命令状态${action === 'disable' ? '；角度发送已暂停' : ''}` : result.error || '操作失败');
     if (mounted.current) { pausingRef.current = false; setPausing(false); }
   };
@@ -205,19 +239,24 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
   const forceEnabled = Object.entries(device.connection).some(([key, value]) => key !== 'force_resume_hz' && /^force(?:_[a-z]+)?_hz$/.test(key) && Number(value) > 0);
   const changePolling = async (angles: boolean, force: boolean) => {
     if (pausingRef.current || !connected) return;
+    setSwitches({ epoch: device.epoch, angles, force });
     pausingRef.current = true; blocked.current = true; setPausing(true);
     await queue.current?.drain();
     if (!mounted.current) return;
     const before = current.current;
     const result = await callbacks.current.send(before, 'polling', { angles_enabled: angles, force_enabled: force });
-    if (mounted.current) { pausingRef.current = false; setPausing(false); callbacks.current.notify(result.ok ? '查询设置已更新' : result.error || '查询设置失败'); }
+    if (mounted.current) {
+      if (!result.ok) setSwitches(null);
+      pausingRef.current = false; setPausing(false);
+      callbacks.current.notify(result.ok ? '查询设置已更新' : result.error || '查询设置失败');
+    }
   };
-  const queryDisabled = !connected || !device.connection.polling_configurable || pausing || device.busy || Boolean(device.connection.angle_echo_test);
+  const queryDisabled = !connected || !device.connection.polling_configurable || pausing || !!changing || device.busy || Boolean(device.connection.angle_echo_test);
   if (!active) return null;
   return <section className="surface controls">
     <div className="surface-header joint-header">
       <h2>关节控制</h2>
-      <span className="muted" id="joint-hint">{poseUnavailable || `${device.description?.joints.length || 0} 通道 · 滑动实时发送`}</span>
+      <span className="muted" id="joint-hint">{device.description?.joints.length || 0} 通道 · {poseUnavailable || '滑动实时发送'}</span>
       <div className="hand-poses" role="group" aria-label="整手动作" aria-describedby="joint-hint">
         整手
         <button type="button" className="button" disabled={disabled || poseUnavailable !== ''} onClick={() => applyPose('open')}>张开</button>
@@ -226,9 +265,9 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
     </div>
     <div className="joint-options"><div className="segmented" role="group" aria-label="手指筛选">{[['thumb','拇指'],['index','食指'],['middle','中指'],['ring','无名指'],['pinky','小指'],['all','全部']].map(([key,label])=><button type="button" key={key} aria-pressed={finger===key} onClick={()=>setFinger(key)}>{label}</button>)}</div><div className="segmented units" role="group" aria-label="角度显示单位"><button type="button" aria-pressed={percent} disabled={!device.description?.joints.every(j=>j.percent_mapping.supported)} onClick={()=>setPercent(true)}>Percent %</button><button type="button" aria-pressed={!percent} onClick={()=>setPercent(false)}>{device.description?.joints.every(j=>j.raw_angle_range.minimum===0&&j.raw_angle_range.maximum===255)?'Raw 0–255':'Raw 原始值'}</button></div></div>
     <div className="query-controls" aria-label="设备查询开关">
-      <label><input type="checkbox" aria-label="角度查询" checked={anglesEnabled} disabled={queryDisabled || Number(device.connection.angles_resume_hz) === 0} onChange={e => void changePolling(e.target.checked, forceEnabled)} />角度查询</label>
-      <label><input type="checkbox" aria-label="触觉查询" checked={forceEnabled} disabled={queryDisabled || Number(device.connection.force_resume_hz) === 0 || (!forceEnabled && !device.description?.sensors.some(s => s.fields.length) && device.description?.tactile_state !== 'undiscovered')} onChange={e => void changePolling(anglesEnabled, e.target.checked)} />触觉查询</label>
-      <span>{pausing ? '正在应用…' : !device.connection.polling_configurable ? '等待查询设置' : device.connection.polling_uncertain ? '查询设置未确认，请核对或重新设置' : !anglesEnabled ? '角度查询已关闭，控制禁用' : '关闭后停止设备周期查询'}</span>
+      <label><input type="checkbox" aria-label="角度查询" checked={changing?.angles ?? anglesEnabled} disabled={queryDisabled || Number(device.connection.angles_resume_hz) === 0} onChange={e => void changePolling(e.target.checked, forceEnabled)} />角度查询</label>
+      <label><input type="checkbox" aria-label="触觉查询" checked={changing?.force ?? forceEnabled} disabled={queryDisabled || Number(device.connection.force_resume_hz) === 0 || (!forceEnabled && !device.description?.sensors.some(s => s.fields.length) && device.description?.tactile_state !== 'undiscovered')} onChange={e => void changePolling(anglesEnabled, e.target.checked)} />触觉查询</label>
+      <span>{!device.connection.polling_configurable ? '等待查询设置' : device.connection.polling_uncertain ? '查询设置未确认，请核对或重新设置' : !anglesEnabled ? '已停查 · 实测与模型暂停更新' : '关闭查询不影响手动控制'}</span>
     </div>
     {(device.interfaces?.services.includes("enable") || device.interfaces?.services.includes("disable")) && <div className="device-operations" role="group" aria-label="设备使能控制">
       {device.interfaces.services.includes("enable") && <button className="button" disabled={!connected || device.detail === false || pausing || device.busy} onClick={() => void deviceOperation('enable')}>使能</button>}
@@ -243,12 +282,20 @@ function ControlSession({ active, device, connected, send, notify, finger, perce
         <span>{!available ? '强制角度服务不可用' : forced ? '每次先清错，确认后发送角度' : '当前使用普通角度指令'}</span>
         {forceError && <span role="alert" className="error">已停止：{forceError}。请关闭开关后重新选择。</span>}
       </div>}
-    <div className="joint-head"><span>控制通道</span><span>滑动调节</span><span>目标</span><span>反馈</span></div>
+    <div className="joint-head"><span>控制通道</span><span className="joint-legend"><span>目标</span><span>实测</span></span><span>目标</span><span>实测</span></div>
     <div className="joint-list">
-      {(device.description?.joints || []).map((joint, index) => (finger === "all" || joint.name.split("_")[0] === finger) && <JointRow percent={percent} key={`${joint.name}:${disabled}:${percent}`} joint={joint} actual={device.streams.angles?.data.raw[index] ?? null} target={device.target?.[index] ?? null} disabled={disabled || (percent && !joint.percent_mapping.supported)} send={value => edit(index, value)} cancel={() => queue.current?.clear()} />)}
+      {(device.description?.joints || []).map((joint, index) => {
+        if (finger !== "all" && joint.name.split("_")[0] !== finger) return null;
+        const target = pending && 'index' in pending && pending.index === index
+          ? pending.value : targets?.[index] ?? seed?.[index] ?? null;
+        return <JointRow key={joint.name} epoch={device.epoch} joint={joint} percent={percent}
+          actual={feedback?.raw[index] ?? null} target={target}
+          disabled={disabled || !hasBaseline || (percent && !joint.percent_mapping.supported)}
+          send={value => edit(index, value)} cancel={cancel} />;
+      })}
       {!device.description && <p className="empty-inline">等待设备信息</p>}
     </div>
-    <div className="controls-footer"><span>{!connected ? '连接已断开' : device.connection.angles_hz === 0 ? '角度查询已关闭，控制禁用' : device.paused ? '发送已暂停' : device.busy ? '另一浏览器正在控制' : !device.ready ? '等待有效设备反馈与就绪状态' : '滑动实时发送 · 仅发送最新目标 / 数值回车发送'}</span>
+    <div className="controls-footer"><span>{!connected ? '连接已断开' : device.paused ? '发送已暂停' : device.busy ? '另一浏览器正在控制' : !hasBaseline ? '请先开启角度查询' + (poseUnavailable === '' ? '或选择整手预设' : '') : !manualReady ? '等待设备就绪和有效反馈' : '滑动实时发送 · 数值回车发送'}</span>
       <button className={`button ${device.paused ? '' : 'danger'}`} onClick={() => void pause()} disabled={!connected || pausing || Boolean(device.connection.angle_echo_test)}>{device.paused ? '恢复发送' : '暂停发送'}</button></div>
   </section>;
 }
@@ -310,7 +357,10 @@ function DeviceWorkspace({ device, connected, send, notify }: { device: Device; 
       {[['control', '关节控制'], ['telemetry', '状态与轮询'], ['services', '参数与服务'], ['tactile', '触觉数据'], ['diagnostics', '通信诊断'], ['info', '设备信息']].map(([key, label]) => <button key={key} role="tab" id={`tab-${key}`} aria-controls={`panel-${key}`} aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
       <span className="tab-status">角度样本 {!connected ? '连接中断 · 保留历史数据' : device.detail === false ? '正在加载设备详情' : device.connection.angles_hz === 0 ? '查询已关闭 · 保留历史数据' : ageText(device.streams.angles?.age_s)}</span>
     </div>
-    <div className="model-options"><span>{device.model.available ? '模型已安装' : device.model.reason || '模型未安装'}</span>
+    <div className="model-options"><span>
+      {device.model.asset && device.model.asset !== device.description?.model.toLowerCase() && `共用 ${device.model.asset.toUpperCase()} 模型 · `}
+      {device.model.available ? '模型已安装' : device.model.reason || '模型未安装'}
+    </span>
       <label><input type="checkbox" checked={modelVisible} disabled={!device.model.available} onChange={toggleModel} />显示模型区域</label>
       <button className="button" onClick={() => void helpModels()}>获取模型</button>
       <button className="button" disabled={refreshing} onClick={() => void refreshModels()}>{refreshing ? '校验中…' : '刷新模型'}</button>
@@ -340,6 +390,7 @@ function DeviceWorkspace({ device, connected, send, notify }: { device: Device; 
     {<div hidden={tab !== 'info'} id="panel-info" role="tabpanel" aria-labelledby="tab-info"><FrequencySettings key={device.epoch} device={device} connected={connected} send={send} notify={notify} /><section className="surface info-panel device-details"><h2>驱动与设备信息</h2><dl className="device-info-grid">
       {[
         ['设备端点', device.id], ['当前协议', protocol(device)],
+        ['产品编码', deviceInfo(device)?.product_code || '未提供'], ['协议版本', deviceInfo(device)?.protocol_version || '未提供'],
         ['设备序列号', deviceInfo(device)?.serial_number || '未提供'], ['传感器型号', sensorModel(device)],
         ['APP 程序版本', deviceInfo(device)?.firmware_version?.text || '未提供'], ['机械结构版本', deviceInfo(device)?.mechanical_version?.text || '未提供'],
         ['连接代次', device.generation ?? '尚无有效样本'], ['模型来源', device.model.revision || '该型号暂缺官方模型'],
@@ -362,7 +413,7 @@ function App() {
     <a className="skip" href="#workspace">跳到设备控制区</a>
     <header className="topbar"><button className="icon-button" aria-label={collapsed ? '展开设备工作区' : '收起设备工作区'} aria-expanded={!collapsed} aria-controls="device-sidebar" onClick={() => setCollapsed(!collapsed)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14M13 9h4M13 13h4" /></svg></button><div className="brand"><img src={logoUrl} alt="LinkerBot" /><span>灵巧手控制台</span></div><span className={`connection-state ${gateway.connected ? 'online' : ''}`} role="status">{gateway.connected ? `${gateway.runtime.backend === 'ros2' ? 'ROS 2' : '控制台'} 已连接` : gateway.connectionError}</span></header>
     <div className={`layout ${collapsed ? 'collapsed' : ''}`}>
-      {!collapsed && <aside className="sidebar" id="device-sidebar"><div className="sidebar-title"><h2>设备工作区</h2><span className="count">{gateway.devices.length}</span></div><input className="search" aria-label="搜索设备" placeholder="搜索型号、通道或节点" value={search} onChange={e => setSearch(e.target.value)} /><nav aria-label="已发现的手"><div className="device-list">{matches.map(item => <button className={`device-item ${device?.id === item.id ? 'active' : ''}`} key={item.id} onClick={() => choose(item)} aria-pressed={device?.id === item.id}><span className="device-mark">{item.description?.model || '?'}</span><span><strong>{title(item)}</strong><small>{connection(item)}</small><small className="mono">{item.id}</small></span><span className={`dot ${item.ready && gateway.connected ? 'online' : ''}`} /></button>)}</div></nav>{!matches.length && <p className="empty-inline">{gateway.devices.length ? '没有匹配设备' : '等待已验证的设备信息'}</p>}<p className="sidebar-note">在同一 ROS 域内自动列出驱动，以完整节点路径区分。</p></aside>}
+      {!collapsed && <aside className="sidebar" id="device-sidebar"><div className="sidebar-title"><h2>设备工作区</h2><span className="count">{gateway.devices.length}</span></div><input className="search" aria-label="搜索设备" placeholder="搜索型号、通道或节点" value={search} onChange={e => setSearch(e.target.value)} /><nav aria-label="已发现的手"><div className="device-list">{matches.map(item => <button className={`device-item ${device?.id === item.id ? 'active' : ''}`} key={item.id} onClick={() => choose(item)} aria-pressed={device?.id === item.id}><span className="device-mark">{item.description?.model || '?'}</span><span><strong>{title(item)}</strong><small>{connection(item)}</small><small className="mono">{item.id}</small></span><span className={`dot ${(item.manual_ready ?? item.ready) && gateway.connected ? 'online' : ''}`} /></button>)}</div></nav>{!matches.length && <p className="empty-inline">{gateway.devices.length ? '没有匹配设备' : '等待已验证的设备信息'}</p>}<p className="sidebar-note">在同一 ROS 域内自动列出驱动，以完整节点路径区分。</p></aside>}
       <main id="workspace" className="main">
         <div className="breadcrumb">工作空间 / 灵巧手 / {device ? title(device) : '等待设备'}</div>
         <div className="page-heading"><div className="heading-title"><h1>{device ? title(device) : '连接你的灵巧手'}</h1><p className="mono">{device?.id || '设备连接后，会出现在左侧工作区'}</p></div>
