@@ -15,11 +15,19 @@ on:
         type: string
         default: ""
       transport_ref:
-        description: linkerbot-transport branch, tag or commit (empty uses dependency_ref/main)
+        description: linkerbot-transport branch, tag or commit
         type: string
         default: ""
       hand_ref:
-        description: linkerbot-hand-python-sdk branch, tag or commit (empty uses dependency_ref/main)
+        description: linkerbot-hand-python-sdk branch, tag or commit
+        type: string
+        default: ""
+      transport_cpp_ref:
+        description: linkerbot-transport-cpp branch, tag or commit
+        type: string
+        default: ""
+      hand_cpp_ref:
+        description: linkerbot-hand-cpp-sdk branch, tag or commit
         type: string
         default: ""
   schedule:
@@ -38,7 +46,6 @@ defaults:
 
 env:
   CI_DEPENDENCY_OWNER: ${{ inputs.dependency_owner || 'linker-bot' }}
-  CI_DEPENDENCY_REF: ${{ inputs.dependency_ref || 'main' }}
   PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
   PYTHONDONTWRITEBYTECODE: "1"
 
@@ -59,8 +66,12 @@ jobs:
           python3 - <<'PYREFS'
           import json
           import os
+          import re
           from pathlib import Path
           refs = json.loads(Path(".github/ci-dependencies.json").read_text())
+          for key in ("hand", "transport", "hand_cpp", "transport_cpp"):
+              if not re.fullmatch("[0-9a-f]{40}", refs[key]):
+                  raise SystemExit(f"Expected a full commit SHA for {key}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write("refs=" + json.dumps(refs) + "\n")
           PYREFS
@@ -90,6 +101,28 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           actionlint
 
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: linkerbot_hand_gui/frontend/package-lock.json
+      - name: Test and reproduce published assets
+        working-directory: linkerbot_hand_gui/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+          git diff --exit-code -- ../linkerbot_hand_gui/resources/static
+          test -z "$(git ls-files --others --exclude-standard -- ../linkerbot_hand_gui/resources/static)"
+
   ros:
     name: ROS (${{ matrix.ros }})
     needs: dependencies
@@ -115,6 +148,18 @@ jobs:
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-python-sdk
           path: .ci/hand
           ref: ${{ inputs.hand_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).hand }}
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport-cpp
+          path: .ci/linkerbot-transport-cpp
+          ref: ${{ inputs.transport_cpp_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport_cpp }}
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-cpp-sdk
+          path: .ci/linkerbot-hand-cpp-sdk
+          ref: ${{ inputs.hand_cpp_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).hand_cpp }}
       - name: Build and test all ROS packages
         run: bash tests/docker/run.sh "${{ matrix.ros }}" "$PWD/.ci/transport" "$PWD/.ci/hand" "$PWD/reports/${{ matrix.ros }}"
       - uses: actions/upload-artifact@v7
