@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Device } from './types';
-import { finite, format, jointLabel } from './data';
+import type { Device, Send } from './types';
+import { finite, format, jointLabel, modelAsset } from './data';
 import { faultSummary } from './faultSummary';
 import { channelColor, linePath, palette, toPercent, selectedJoints, actualRates } from './trends';
 
@@ -52,7 +52,7 @@ export function Diagnostics({device, connected = true}:{device:Device; connected
 export function ModelManager({device,notify}:{device:Device;notify:(text:string)=>void}) {
   const [info,setInfo]=useState<{directory:string;choices:{model:string;bytes:number}[];installation:{state:string;model?:string;downloaded:number;total:number;error:string}}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
-  const model=device.description?.model.toLowerCase() || '';
+  const model=modelAsset(device);
   useEffect(()=>{const controller=new AbortController();let alive=true;let timer:ReturnType<typeof setTimeout>;
     const read=async()=>{try{const r=await fetch('/api/models',{signal:controller.signal});if(!r.ok)throw new Error('读取模型目录失败');const value=await r.json();if(alive){setInfo(value);timer=setTimeout(read,['queued','downloading','validating'].includes(value.installation.state)?500:2500);}}catch(e){if(alive){setError(String(e));timer=setTimeout(read,3000);}}};void read();return()=>{alive=false;controller.abort();clearTimeout(timer)};
   },[]);
@@ -62,36 +62,37 @@ export function ModelManager({device,notify}:{device:Device;notify:(text:string)
   return <section className="surface model-help"><strong>{device.description?.model} 模型资源</strong><p>{choice ? `完整左右手及依赖 · ${(choice.bytes/1048576).toFixed(1)} MB` : '该型号暂未提供可下载模型'}</p><button className="button" disabled={!choice||active} onClick={()=>void install()}>{active ? '正在安装…' : device.model.available ? '重新下载安装' : '下载安装模型'}</button>{status&&<p role="status">{status.model?.toUpperCase()} {status.state==='complete'?'安装完成':status.state==='failed'?'下载失败':active?`下载 ${format(status.downloaded/1048576)} / ${format(status.total/1048576)} MB`:''}</p>}{(error||status?.error)&&<p className="error">{error||status?.error}，可重新点击下载。</p>}<p className="muted">保存到上位机电脑：{info?.directory || '读取中…'}。下载期间控制和查询可继续使用。</p></section>;
 }
 
-export function FrequencySettings({device,connected,send,notify}:{device:Device;connected:boolean;send:(d:Device,a:string,f?:Record<string,unknown>)=>Promise<{ok:boolean;error?:string}>;notify:(s:string)=>void}) {
+export function FrequencySettings({device,connected,send,notify}:{device:Device;connected:boolean;send:Send;notify:(s:string)=>void}) {
   const [busy,setBusy]=useState(false);
-  const [testing,setTesting]=useState(false);
+  const [start,setStart]=useState(0);
+  const echo=Boolean(device.connection.angle_echo_test);
   const current=useRef({device,send,notify});current.current={device,send,notify};
   const renewal=useRef<Promise<void>|null>(null);
-  useEffect(()=>{if(!connected)setTesting(false)},[connected,device.generation]);
+  useEffect(()=>setStart(0),[connected,device.id,device.epoch,device.generation]);
+  useEffect(()=>{if(!echo)setStart(0)},[echo]);
   useEffect(()=>{
-    if(!testing||!connected)return;
+    if(!start||!connected||!echo)return;
     let active=true;
     const timer=setInterval(()=>{
       if(renewal.current)return;
       const c=current.current;
       renewal.current=(async()=>{
-        const r=await c.send(c.device,'angle_echo_test',{enabled:true});
+        const r=await c.send(c.device,'angle_echo_test',{enabled:true,renew:start});
         if(!r.ok&&active){
-          setTesting(false);c.notify(r.error||'收发测试续租失败，已停止');
-          await c.send(current.current.device,'angle_echo_test',{enabled:false});
+          setStart(0);c.notify(r.error||'续租失败，请核对测试状态');
         }
       })().finally(()=>{renewal.current=null});
     },1000);
     return ()=>{active=false;clearInterval(timer)};
-  },[testing,connected]);
-  const echo=Boolean(device.connection.angle_echo_test);
+  },[start,connected,echo]);
   const supported=device.description?.angle_command_feedback;
   const toggleEcho=async(enabled:boolean)=>{
-    setBusy(true);if(!enabled)setTesting(false);
+    setBusy(true);if(!enabled)setStart(0);
     try{
       await renewal.current;
-      const r=await send(current.current.device,'angle_echo_test',{enabled});
-      if(r.ok)setTesting(enabled);
+      if(device.epoch!==current.current.device.epoch)return;
+      const r=await send(device,'angle_echo_test',{enabled,renew:0});
+      if(r.ok&&enabled&&device.epoch===current.current.device.epoch)setStart(r.request_id);
       notify(r.ok?(enabled?'当前角度收发测试已开启':'收发测试已停止，恢复纯查询'):r.error||'设置失败');
     }finally{setBusy(false)}
   };

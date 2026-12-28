@@ -1,6 +1,7 @@
 """A30 preview ROS integration without physical hardware."""
 
 import json
+from dataclasses import replace
 
 import pytest
 import rclpy
@@ -13,7 +14,25 @@ from linkerbot_hand import (
     ValidationError,
 )
 from linkerbot_hand.capabilities.registry import get_declared_capabilities
+from linkerbot_hand.discovery import (
+    AmbiguousHandError,
+    DiscoveryConfig,
+    DiscoveryProblem,
+    IncompleteIdentityError,
+)
+from linkerbot_hand_ros.discovery_deployment import (
+    deployment_from_selection,
+    load_deployment,
+    save_deployment,
+    select_hands,
+)
 from linkerbot_hand_ros.driver_config import read_driver_configuration
+from linkerbot_hand_ros.multi_device import (
+    MultiHandContainerNode,
+    create_discovered_nodes,
+    destroy_hand_nodes,
+    prepare_discovery_startup,
+)
 from linkerbot_hand_ros.node import LinkerbotHandNode
 from linkerbot_hand_ros.parameter_updates import PARAMETER_DEFAULTS
 from linkerbot_hand_ros.transport_config import (
@@ -27,10 +46,12 @@ from linkerbot_hand_ros.transport_factory import (
 )
 from rclpy.lifecycle import TransitionCallbackReturn
 from rclpy.parameter import Parameter
+from test_discovery_startup import _partial, _report
 from test_hop_configuration import hop_candidate
+from test_node_v1 import FakePublisher
 from test_transport_factory import ConstructorSpy, NoIOTransport
 
-from linkerbot_hand_msgs.srv import SetRawValues
+from linkerbot_hand_msgs.srv import ConfigureCAN, SetRawValues
 
 pytestmark = pytest.mark.skipif(
     "A30" not in SUPPORTED_MODELS, reason="A30 SDK required"
@@ -196,6 +217,121 @@ def test_a30_discovered_configuration_keeps_verified_endpoint(wire):
 
 
 @pytest.fixture
+def missing_side():
+    return replace(
+        _partial(hop_candidate("A30", TransportKind.CAN_FD, brs=True)),
+        reported_side=None,
+    )
+
+
+def test_a30_explicit_side_preserves_candidate_and_deployment(
+    missing_side, monkeypatch, tmp_path
+):
+    candidate = missing_side
+    monkeypatch.setattr(
+        "linkerbot_hand_ros.discovery_deployment.discover_hands",
+        lambda _: _report(candidate),
+    )
+    rclpy.init()
+    container = MultiHandContainerNode(
+        parameter_overrides=[
+            Parameter("discovery_mode", value="single"),
+            Parameter("discovery_side", value="right"),
+        ]
+    )
+    nodes = ()
+    try:
+        config, selected = prepare_discovery_startup(container)
+        assert selected[0].candidate is candidate
+        assert selected[0].binding.match["side"] == "right"
+        assert "reported_side" not in selected[0].binding.match
+        path = tmp_path / "a30.yaml"
+        deployment = deployment_from_selection(DiscoveryConfig(), selected, False)
+        save_deployment(path, deployment)
+        loaded = load_deployment(path)
+        selected = select_hands(loaded.discovery, deployment=loaded)
+        nodes = create_discovered_nodes(config, selected)
+        node = nodes[0]
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        device = node._require_device()
+        assert device._get_profile().side.value == "right"
+        assert device._config.hop_request_id == 0x123
+        assert device._config.hop_brs is True
+        assert (
+            device._runtime_factory.keywords["expected_fingerprint"]
+            == candidate.identity.fingerprint
+        )
+        assert not device._transport.sent
+        changed = replace(
+            candidate, identity=replace(candidate.identity, serial_number="other")
+        )
+        with pytest.raises(ValidationError, match="matched 0"):
+            select_hands(
+                loaded.discovery, deployment=loaded, scan=lambda _: _report(changed)
+            )
+    finally:
+        destroy_hand_nodes(nodes)
+        container.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_a30_explicit_side_does_not_override_ambiguity_or_other_problems(missing_side):
+    def single(*candidates, side=None):
+        return select_hands(
+            DiscoveryConfig(),
+            single_namespace="",
+            single_side=side,
+            scan=lambda _: _report(*candidates),
+        )
+
+    with pytest.raises(IncompleteIdentityError):
+        single(missing_side)
+    with pytest.raises(AmbiguousHandError):
+        single(missing_side, hop_candidate("A30", TransportKind.CAN), side="right")
+    with pytest.raises(IncompleteIdentityError):
+        single(
+            replace(
+                missing_side,
+                problems=missing_side.problems
+                + (DiscoveryProblem("conflict", "ambiguous product"),),
+            ),
+            side="right",
+        )
+    with pytest.raises(ValidationError):
+        single(hop_candidate("A30", TransportKind.CAN), side="left")
+    with pytest.raises(ValidationError):
+        single(hop_candidate("O6", TransportKind.CAN), side="left")
+    with pytest.raises(ValidationError, match="no verified hands"):
+        select_hands(DiscoveryConfig(), scan=lambda _: _report(missing_side))
+
+
+@pytest.mark.parametrize("side", [None, "left", "right"])
+def test_a30_manual_side_source_is_visible_even_with_default(side, monkeypatch):
+    rclpy.init()
+    values = parameters(angles_hz=0.0, side=side)
+    node = LinkerbotHandNode(
+        device_factory=DeviceBuilder(),
+        parameter_overrides=[
+            Parameter(k, value=v) for k, v in values.items() if v is not None
+        ],
+    )
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        assert node.get_parameter("side").value == (side or "left")
+        output = FakePublisher()
+        with monkeypatch.context() as patch:
+            patch.setattr(node._interfaces, "diagnostic_publisher", output)
+            node._interfaces.publish_diagnostics()
+        entries = {kv.key: kv.value for kv in output.messages[-1].status[0].values}
+        assert entries["side_source"] == ("explicit" if side else "default_unverified")
+        assert entries["configured_side"] == (side or "left")
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.fixture
 def a30_node():
     rclpy.init()
     builder = DeviceBuilder()
@@ -247,6 +383,8 @@ def test_a30_reuses_state_and_low_frequency_management_endpoints(a30_node):
         f"{root}/{name}"
         for name in (
             "get_device_info",
+            "can_configuration",
+            "get_configured_angles",
             "get_sensor_info",
             "get_stall_protection",
             "recover",
@@ -275,7 +413,6 @@ def test_a30_reuses_state_and_low_frequency_management_endpoints(a30_node):
                 "enable",
                 "disable",
                 "calibrate",
-                "configure_can",
             )
         }
     )
@@ -311,6 +448,19 @@ def test_a30_reuses_state_and_low_frequency_management_endpoints(a30_node):
         profile.telemetry_channel(TelemetrySemantic.TEMPERATURE_LIMITS).raw_unit
         == "degree_celsius"
     )
+
+
+@pytest.mark.parametrize("action", ["read", "mode", "brs", "save"])
+def test_a30_can_service_refuses_unsupported_operations_without_io(a30_node, action):
+    node, runtime = a30_node
+    result = node._can_configuration(
+        ConfigureCAN.Request(action=action, mode="can", save=True),
+        ConfigureCAN.Response(),
+    )
+    assert not result.success and "不支持" in result.message
+    assert not runtime.read_count and not runtime.operations and not runtime.submissions
+    assert runtime.stop_polling_count == 0
+    assert node._active
 
 
 @pytest.mark.parametrize("name", ("voltage_limits", "temperature_limits"))

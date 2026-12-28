@@ -106,7 +106,7 @@ class CommandInterface:
         self._tracked: OrderedDict[int, _TrackedCommand] = OrderedDict()
         self._lock = threading.RLock()
         self._publication_lock = threading.Lock()
-        self._enabled = False
+        self._activation: object | None = None
 
     def activate(self, capabilities: DeviceCapabilities) -> None:
         """Create subscriptions for command families supported by the device."""
@@ -114,13 +114,20 @@ class CommandInterface:
         if self._subscriptions:
             return
         subscriptions = self._subscriptions
+        activation = object()
+
+        def bind_raw(semantic: CommandSemantic) -> Callable[[HandRawCommand], None]:
+            return lambda message: self._route(
+                lambda: route_raw_command(self._device(), semantic, message), activation
+            )
+
         try:
             if capabilities.command(CommandSemantic.ANGLES) is not None:
                 subscriptions.append(
                     self._node.create_subscription(
                         HandJointCommand,
                         "~/command/angles",
-                        self._handle_angles,
+                        lambda message: self._handle_angles(message, activation),
                         COMMAND_QOS,
                         callback_group=self._callback_group,
                         event_callbacks=HIGH_RATE_SUBSCRIPTION_EVENTS,
@@ -133,9 +140,7 @@ class CommandInterface:
                     self._node.create_subscription(
                         HandRawCommand,
                         f"~/command/{semantic.value}",
-                        lambda message, value=semantic: self._handle_raw(
-                            value, message
-                        ),
+                        bind_raw(semantic),
                         COMMAND_QOS,
                         callback_group=self._callback_group,
                         event_callbacks=HIGH_RATE_SUBSCRIPTION_EVENTS,
@@ -145,13 +150,13 @@ class CommandInterface:
             self.deactivate()
             raise
         with self._lock:
-            self._enabled = True
+            self._activation = activation
 
     def deactivate(self) -> None:
         """Stop admission and boundedly drain publication before reuse."""
 
         with self._lock:
-            self._enabled = False
+            self._activation = None
             self._tracked.clear()
         while self._subscriptions:
             self._node.destroy_subscription(self._subscriptions[-1])
@@ -171,7 +176,7 @@ class CommandInterface:
         """Register an accepted handle without publishing from the command callback."""
 
         with self._lock:
-            if not self._enabled:
+            if self._activation is None:
                 return
             handle = routed.handle
             tracked = _TrackedCommand(
@@ -199,68 +204,70 @@ class CommandInterface:
         """Publish changed handle histories in one bounded status batch."""
 
         with self._lock:
-            if not self._enabled:
+            if self._activation is None:
                 return 0
             candidates = tuple(self._tracked.items())
 
-        changed: list[tuple[int, _TrackedCommand]] = []
+        changed = []
         for command_id, tracked in candidates:
-            transition_count = len(tracked.handle.history)
-            if transition_count == tracked.published_transition_count:
-                self._remove_if_complete(command_id, tracked)
+            # If done was already true, the following immutable history is
+            # final. Otherwise keep observing, including ACKs during conversion.
+            done = tracked.handle.done
+            history = tracked.handle.history
+            if len(history) == tracked.published_transition_count:
+                if done:
+                    with self._lock:
+                        if self._tracked.get(command_id) is tracked:
+                            self._tracked.pop(command_id)
                 continue
-            changed.append((command_id, tracked))
+            changed.append((command_id, tracked, history, done))
         if not changed:
             return 0
 
         ros_now_ns = self._node.get_clock().now().nanoseconds
         monotonic_now = time.monotonic()
-        converted: list[tuple[int, _TrackedCommand, HandCommandStatus, int]] = []
-        for command_id, tracked in changed:
-            # Observe progress independently of optional serialized history.
-            # A later transition during conversion is retried on the next tick.
-            transition_count = len(tracked.handle.history)
+        converted = []
+        for command_id, tracked, history, done in changed:
             try:
                 message = self._message(
                     tracked,
+                    history=history,
                     ros_now_ns=ros_now_ns,
                     monotonic_now=monotonic_now,
                 )
             except Exception as error:
                 self._report_status_error(error)
                 continue
-            converted.append((command_id, tracked, message, transition_count))
+            converted.append((command_id, tracked, message, len(history), done))
         if not converted:
             return 0
 
         try:
             with self._publication_lock:
                 with self._lock:
-                    if not self._enabled:
+                    if self._activation is None:
                         return 0
                     active = tuple(
                         item
                         for item in converted
                         if self._tracked.get(item[0]) is item[1]
+                        and item[1].published_transition_count < item[3]
                     )
                 if not active:
                     return 0
                 self._status_publisher.publish(
                     HandCommandStatusBatch(statuses=[item[2] for item in active])
                 )
+                with self._lock:
+                    for command_id, tracked, _, count, done in active:
+                        if self._tracked.get(command_id) is tracked:
+                            tracked.published_transition_count = count
+                            if done:
+                                self._tracked.pop(command_id)
         except Exception as error:
             self._report_status_error(error)
             return 0
 
-        for command_id, tracked, _message, published_count in active:
-            with self._lock:
-                if self._tracked.get(command_id) is not tracked:
-                    continue
-                tracked.published_transition_count = max(
-                    tracked.published_transition_count,
-                    published_count,
-                )
-            self._remove_if_complete(command_id, tracked)
         return len(active)
 
     def destroy(self) -> None:
@@ -281,24 +288,25 @@ class CommandInterface:
         with self._lock:
             return any(not tracked.handle.done for tracked in self._tracked.values())
 
-    def _handle_angles(self, message: HandJointCommand) -> None:
-        self._route(lambda: route_joint_command(self._device(), message))
-
-    def _handle_raw(
-        self,
-        semantic: CommandSemantic,
-        message: HandRawCommand,
+    def _handle_angles(
+        self, message: HandJointCommand, activation: object | None = None
     ) -> None:
-        self._route(lambda: route_raw_command(self._device(), semantic, message))
+        self._route(lambda: route_joint_command(self._device(), message), activation)
 
-    def _route(self, submit: Callable[[], RoutedCommand]) -> None:
+    def _route(
+        self, submit: Callable[[], RoutedCommand], activation: object | None
+    ) -> None:
         lock = getattr(self._node, "_parameter_lock", None)
         with lock if lock is not None else nullcontext():
+            # Parameters can block admission across a complete deactivate /
+            # activate cycle. Check the subscription token after the wait.
+            if activation is not None and self._activation is not activation:
+                return
             self._route_locked(submit)
 
     def _route_locked(self, submit: Callable[[], RoutedCommand]) -> None:
         driver_received_at = time.monotonic()
-        if not self._is_active():
+        if self._activation is None or not self._is_active():
             self._on_error(RuntimeError("lifecycle node is not active"))
             return
         try:
@@ -312,11 +320,13 @@ class CommandInterface:
         self,
         tracked: _TrackedCommand,
         *,
+        history,
         ros_now_ns: int,
         monotonic_now: float,
     ) -> HandCommandStatus:
         return command_status_to_message(
             tracked.handle,
+            history=history,
             client_id=tracked.client_id,
             user_sequence=tracked.user_sequence,
             publisher_stamp=tracked.publisher_stamp,
@@ -335,21 +345,6 @@ class CommandInterface:
                 return command_id
         command_id, _tracked = self._tracked.popitem(last=False)
         return command_id
-
-    def _remove_if_complete(
-        self,
-        command_id: int,
-        tracked: _TrackedCommand,
-    ) -> None:
-        if not tracked.handle.done:
-            return
-        transition_count = len(tracked.handle.history)
-        with self._lock:
-            if (
-                self._tracked.get(command_id) is tracked
-                and transition_count == tracked.published_transition_count
-            ):
-                self._tracked.pop(command_id)
 
     def _report_status_error(self, error: BaseException) -> None:
         self._node.get_logger().error(

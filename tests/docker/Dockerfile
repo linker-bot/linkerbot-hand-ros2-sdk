@@ -9,10 +9,17 @@ COPY linkerbot_hand_ros/package.xml /dependencies/linkerbot_hand_ros/package.xml
 COPY linkerbot_hand_gui/package.xml /dependencies/linkerbot_hand_gui/package.xml
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3-venv python3-pip python3-setuptools python3-wheel \
-      python3-colcon-common-extensions python3-rosdep
+      build-essential python3-dev python3-venv python3-pip python3-setuptools python3-wheel \
+      python3-colcon-common-extensions python3-rosdep \
+    && if [[ "$ROS_DISTRO" == jazzy ]]; then \
+         apt-get install -y --no-install-recommends ros-jazzy-rmw-cyclonedds-cpp; \
+       fi
 
-RUN rosdep update --rosdistro "${ROS_DISTRO}" \
+RUN for attempt in 1 2 3; do \
+      rosdep update --rosdistro "${ROS_DISTRO}" && break; \
+      if [[ "$attempt" == 3 ]]; then exit 1; fi; \
+      sleep 5; \
+    done \
     && rosdep install --from-paths /dependencies --ignore-src -y \
       --rosdistro "${ROS_DISTRO}" \
     && rm -rf /var/lib/apt/lists/*

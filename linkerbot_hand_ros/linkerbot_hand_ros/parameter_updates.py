@@ -86,9 +86,15 @@ class ParameterUpdate:
 def declare_driver_parameters(
     node: LifecycleNode, *, defaults: Mapping[str, object] | None = None
 ) -> None:
-    """Declare the complete HandDevice 1.0 parameter surface."""
+    """Declare the HandDevice parameter surface."""
 
     for name, value in PARAMETER_DEFAULTS.items():
+        if name == "side" and node.get_parameter("model").value.strip().lower() in (
+            "l30",
+            "a30",
+        ):
+            # Keep explicit overrides distinct from omitted sides during setup.
+            value = ""
         node.declare_parameter(
             name,
             (defaults or {}).get(name, value),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { color, defaultTactileField, displayDevice, modelJointAngle, protocol, regionKey, regionPeak, sensorModel, tactileRegions } from './data';
+import { color, defaultTactileField, displayDevice, jointLabel, liveAngles, modelAsset, modelJointAngle, protocol, regionKey, regionPeak, sensorModel, tactileRegions, title } from './data';
 import type { AngleData, Device, Joint, Meta, Region } from './types';
 const meta: Meta = { sequence: '18446744073709551615', connection_generation: '4', collected_at: { sec: 0, nanosec: 0 } };
 function device(): Device {
@@ -8,6 +8,26 @@ function device(): Device {
   }, streams: { force_fn: { age_s: 0, stale: false, data: { meta, sensors: [{ raw: Array(40).fill(0) }] } } } } as unknown as Device;
 }
 describe('model pose from raw feedback', () => {
+  it('shares only fresh, verified feedback with the measured fill and model', () => {
+    const d = device();
+    d.description!.verified = true;
+    d.description!.joints = [{} as Joint];
+    d.connection = { angles_hz: 50 };
+    d.target = [90];
+    d.initial_angles = [15];
+    expect(liveAngles(d)).toBeUndefined();
+    d.streams.angles = { age_s: 0, stale: false, data: { meta, raw: [0] } };
+    expect(liveAngles(d)?.raw).toEqual([0]);
+    expect(liveAngles(displayDevice(d, false))).toBeUndefined();
+    d.connection.angles_hz = 0;
+    expect(liveAngles(d)).toBeUndefined();
+    d.connection.angles_hz = 50;
+    d.streams.angles.stale = true;
+    expect(liveAngles(d)).toBeUndefined();
+    d.streams.angles.stale = false;
+    d.description!.connection_generation = '5';
+    expect(liveAngles(d)).toBeUndefined();
+  });
   const binding = { index: 0, joint: 'thumb_mcp', lower: 0.1, upper: 1.7, raw_minimum: 0, raw_maximum: 255 };
   it.each([[0, 0.1], [255, 1.7], [127.5, 0.9], [-1, 0.1], [256, 1.7]])('maps O30 raw %s to %s', (raw, expected) => {
     expect(modelJointAngle(binding, { raw: [raw], meta })).toBeCloseTo(expected);
@@ -25,6 +45,28 @@ describe('model pose from raw feedback', () => {
   });
 });
 describe('identity and layout', () => {
+  it('uses a shared O6 download without replacing the O6B device identity', () => {
+    const d = device();
+    Object.assign(d.description!, { model: 'O6B', side: 'left', protocol: 'hop', transport: 'can_fd' });
+    d.model = { available: false, asset: 'o6' };
+    expect(modelAsset(d)).toBe('o6');
+    expect(title(d)).toBe('O6B 左手');
+    expect(protocol(d)).toBe('HOP CAN FD');
+  });
+  it('distinguishes A30 thumb joints and labels the independent yaw axes', () => {
+    expect(['thumb_roll', 'thumb_yaw', 'thumb_cmc', 'thumb_mcp', 'thumb_ip', 'ring_yaw'].map(jointLabel))
+      .toEqual(['拇指翻转', '拇指侧摆', '拇指腕掌', '拇指掌指', '拇指指间', '无名指侧摆']);
+  });
+  it.each([['legacy', 'L30-J', '京仪'], ['l30_z', 'L30-Z', '中嘉']])('identifies %s only after verification', (name, variant, vendor) => {
+    const d = device();
+    Object.assign(d.description!, { model: 'L30', protocol: name, transport: 'can_fd', side: 'not_applicable', verified: false });
+    expect(title(d)).toBe('L30 侧别待确认');
+    expect(protocol(d)).toBe('CAN FD');
+    d.description!.verified = true;
+    d.device_info = { reported_side: 'right', serial_number: '', sensor_variant: '' };
+    expect(title(d)).toBe(`${variant} 右手`);
+    expect(protocol(d)).toBe(`CAN FD / ${vendor}`);
+  });
   it.each([['legacy', 'can', 'CAN'], ['legacy', 'can_fd', 'CAN FD'], ['HOP', 'can', 'HOP CAN'], ['HOP', 'can_fd', 'HOP CAN FD']])('shows %s on %s', (name, kind, expected) => {
     expect(protocol({ description: { protocol: name, transport: kind } } as unknown as Device)).toBe(expected);
   });

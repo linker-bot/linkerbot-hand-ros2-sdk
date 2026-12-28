@@ -14,17 +14,15 @@ First set `export LINKERBOT_ROS_DISTRO=humble` or `export LINKERBOT_ROS_DISTRO=j
 ```bash
 source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Upgrade the SDK in the venv and fast-forward the ROS 2 repository using its existing `origin`.
-pip manages Transport automatically. If you previously used `pip install -e` for either package
-or installed a source archive with the same version, add `--force-reinstall` to the
-`pip install` command when switching to PyPI. Your local source directories are preserved.
-Before 1.1.0 reaches PyPI, use the alternative
-install command in the [quick start](quick_start.md).
+Update to 2.1.0 from PyPI and fast-forward the ROS 2 checkout. For [local wheels](quick_start.md#native-sdk-wheels),
+set both file paths and replace the first command with `python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"`.
 
 ```bash
-python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
+python -m pip check
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main
 ```

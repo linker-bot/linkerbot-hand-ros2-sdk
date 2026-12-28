@@ -29,7 +29,7 @@ from rclpy.parameter import Parameter
 from rclpy.subscription import Subscription
 from sensor_msgs.msg import JointState
 
-from linkerbot_hand_gui.store import MAX_DEVICES, StateStore
+from linkerbot_hand_gui.store import MAX_DEVICES, RequestError, StateStore
 from linkerbot_hand_msgs import msg as ros_messages
 from linkerbot_hand_msgs import srv as ros_services
 from linkerbot_hand_msgs.msg import (
@@ -89,6 +89,7 @@ if hasattr(ros_messages, "HandFaultState"):
 _ACK_TIMEOUT_S = 2.0
 _STATUS_TIMEOUT_S = 30.0
 _MAX_PENDING = 64
+_MAX_READ_INTERVAL_S = 16.0
 
 _OBSERVED_TOPICS = (
     *((kind, suffix, name) for kind, suffix, name, _ in _STREAMS),
@@ -159,8 +160,8 @@ class WebCommandClient(HandCommandClient):
     def set_polling(self, angles_enabled, force_enabled, **rates):
         return self.configure_polling(angles_enabled, force_enabled, **rates)
 
-    def set_angle_echo(self, enabled):
-        return self.configure_angle_echo(enabled)
+    def set_angle_echo(self, enabled, lease=""):
+        return self.configure_angle_echo(enabled, lease)
 
 
 @dataclass
@@ -184,6 +185,12 @@ class Binding:
     identity_generation: str | None = field(default=None, init=False)
     identity_pending_generation: str | None = field(default=None, init=False)
     identity_deadline: float = field(default=0.0, init=False)
+    identity_attempt_generation: str | None = field(default=None, init=False)
+    identity_retry_at: float = field(default=0.0, init=False)
+    identity_interval: float = field(default=0.0, init=False)
+    angle_read_generation: str | None = field(default=None, init=False)
+    angle_read_future: object = field(default=None, init=False)
+    angle_read_deadline: float = field(default=0.0, init=False)
     state_generation: int | None = field(default=None, init=False)
     state_source_floor: int | None = field(default=None, init=False)
     sample_number: int = field(default=0, init=False)
@@ -200,6 +207,7 @@ class Binding:
     client: HandCommandClient
     subscriptions: list = field(default_factory=list)
     force_subscriptions: dict = field(default_factory=dict)
+    force_sources: dict = field(default_factory=dict, init=False)
     incompatible_force_topics: set = field(default_factory=set)
     parameters: object = None
     setter: object = None
@@ -212,12 +220,15 @@ class Binding:
     closed: bool = False
     pending: object = None
     requested_at: float = 0.0
+    parameter_interval: float = 0.0
     absent_at: float | None = None
 
     def accepts_source(self, name, info):
         # Older rclpy versions lack per-sample publisher GIDs. Still require a
         # single matching publisher in the last graph inspection.
         expected = self.signature if name == "description" else self.sources.get(name)
+        if name.startswith("force_"):
+            expected = self.force_sources.get(name)
         gid = info.get("publisher_gid")
         return (
             self.absent_at is None
@@ -226,11 +237,30 @@ class Binding:
         )
 
     def reset_operations(self):
+        self.cancel_angle_read()
+        self.angle_read_generation = None
         with self.operation_lock:
             self.operation_epoch += 1
             self.operation_ids.clear()
             self.operation_cache.clear()
             self.operation_lock.notify_all()
+
+    def cancel_angle_read(self):
+        future, self.angle_read_future = self.angle_read_future, None
+        if future is not None:
+            self.operation_clients["get_angles"].remove_pending_request(future)
+            future.cancel()
+
+    def cancel_parameter_read(self):
+        future, self.pending = self.pending, None
+        if future is not None:
+            client = (
+                self.parameter_list
+                if self.declared_parameters is None
+                else self.parameters
+            )
+            client.remove_pending_request(future)
+            future.cancel()
 
 
 class RosBridge(Node):
@@ -345,6 +375,7 @@ class RosBridge(Node):
                 self._expire_operations(root, binding)
                 if binding.state_generation is not None:
                     self._refresh_identity(root, binding)
+                    self._refresh_initial_angles(root, binding)
 
     def _refresh_interfaces(self, root, binding):
         namespace, _, node = root.rpartition("/")
@@ -446,8 +477,10 @@ class RosBridge(Node):
             kind = HandForceField
             type_name = kind.__name__
             local_hash = self.force_type_hashes.get(type_name)
-            compatible = bool(endpoints) and all(
-                endpoint.topic_type == f"linkerbot_hand_msgs/msg/{type_name}"
+            endpoint = endpoints[0] if len(endpoints) == 1 else None
+            compatible = (
+                endpoint is not None
+                and endpoint.topic_type == f"linkerbot_hand_msgs/msg/{type_name}"
                 and f"{endpoint.node_namespace.rstrip('/')}/{endpoint.node_name}"
                 == root
                 and (
@@ -455,8 +488,16 @@ class RosBridge(Node):
                     if hasattr(endpoint, "topic_type_hash")
                     else current_schema
                 )
-                for endpoint in endpoints
             )
+            gid = bytes(endpoint.endpoint_gid).hex() if compatible else None
+            if stream in binding.force_sources and binding.force_sources[stream] != gid:
+                del binding.force_sources[stream]
+                with self.store.lock:
+                    device = self.store.devices[root]
+                    device.samples.pop(stream, None)
+                    device.samples_before_polling.pop(stream, None)
+            if compatible:
+                binding.force_sources[stream] = gid
             if compatible and stream not in binding.force_subscriptions:
                 binding.force_subscriptions[stream] = self.create_subscription(
                     kind,
@@ -470,21 +511,15 @@ class RosBridge(Node):
                 incompatible.add(stream)
         if incompatible and incompatible != binding.incompatible_force_topics:
             self.get_logger().warning(
-                f"{root}: unverified tactile message type on {', '.join(sorted(incompatible))}. "
-                "Source the same linkerbot_hand_msgs "
+                f"{root}: unverified tactile publisher on {', '.join(sorted(incompatible))}. "
+                "Check for duplicate publishers and source the same linkerbot_hand_msgs "
                 "workspace for driver and GUI to use independent force fields."
             )
         binding.incompatible_force_topics = incompatible
 
     def _receiver(self, root, binding, stream):
         def receive(message, message_info):
-            if stream.startswith("force_"):
-                if (
-                    binding.absent_at is not None
-                    or stream not in binding.force_subscriptions
-                ):
-                    return
-            elif not binding.accepts_source(stream, message_info):
+            if not binding.accepts_source(stream, message_info):
                 return
             if self.bindings.get(root) is binding:
                 observed_at = self.store.clock()
@@ -534,6 +569,65 @@ class RosBridge(Node):
 
         return receive
 
+    def _refresh_initial_angles(self, root, binding):
+        """Initialize each connection once, independently of browsers and polling."""
+        with self.store.lock:
+            device = self.store.devices[root]
+            description = device.description or {}
+            generation = description.get("connection_generation")
+            available = (
+                device.present
+                and description.get("verified")
+                and generation is not None
+                and "get_angles" in device.interfaces.get("services", ())
+            )
+            epoch = device.epoch
+            measured = "angles" in device.samples or device.initial_angles is not None
+        if binding.angle_read_future is not None and (
+            not available
+            or measured
+            or generation != binding.angle_read_generation
+            or time.monotonic() >= binding.angle_read_deadline
+        ):
+            binding.cancel_angle_read()
+        if not available or measured or generation == binding.angle_read_generation:
+            return
+        client = binding.operation_clients["get_angles"]
+        try:
+            if not client.service_is_ready():
+                return
+            binding.angle_read_generation = generation
+            binding.angle_read_deadline = time.monotonic() + 1.5
+            future = client.call_async(
+                ros_services.GetRawValues.Request(timeout_s=0.75)
+            )
+        except RuntimeError:
+            # A driver can disappear between discovery and submission.
+            return
+        binding.angle_read_future = future
+
+        def received(done):
+            if (
+                self.bindings.get(root) is not binding
+                or binding.angle_read_future is not done
+            ):
+                return
+            binding.angle_read_future = None
+            if (
+                done.cancelled()
+                or time.monotonic() >= binding.angle_read_deadline
+                or done.exception() is not None
+                or not done.result().success
+            ):
+                return
+            try:
+                self.store.seed_angles(root, epoch, generation, list(done.result().raw))
+            except RequestError:
+                # A partial or out-of-range reply is not a usable hand posture.
+                return
+
+        future.add_done_callback(received)
+
     def _refresh_identity(self, root, binding):
         with self.store.lock:
             device = self.store.devices[root]
@@ -544,22 +638,43 @@ class RosBridge(Node):
                 _cancel_identity_request(binding)
                 return
             generation = description["connection_generation"]
+        now = time.monotonic()
         if binding.identity_future is not None:
             if (
                 binding.identity_pending_generation == generation
-                and time.monotonic() < binding.identity_deadline
+                and now < binding.identity_deadline
             ):
                 return
             _cancel_identity_request(binding)
-        if (
-            binding.identity_generation == generation
-            or not binding.identity_client.service_is_ready()
-        ):
+        if binding.identity_generation == generation:
             return
-        request = GetDeviceInfo.Request(timeout_s=0.75)
-        future = binding.identity_client.call_async(request)
+        if binding.identity_attempt_generation != generation:
+            binding.identity_attempt_generation = generation
+            binding.identity_interval = 0.0
+            binding.identity_retry_at = 0.0
+        elif now < binding.identity_retry_at:
+            return
+        # Schedule from submission, including immediately failed or cancelled
+        # reads. A new generation gets a fresh probe.
+        try:
+            if not binding.identity_client.service_is_ready():
+                return
+            future = binding.identity_client.call_async(
+                GetDeviceInfo.Request(timeout_s=0.75)
+            )
+        except RuntimeError as error:
+            logging.getLogger(__name__).warning(
+                "%s identity query failed: %s", root, error
+            )
+            future = None
+        binding.identity_interval = min(
+            _MAX_READ_INTERVAL_S, max(1.0, binding.identity_interval * 2)
+        )
+        binding.identity_retry_at = now + binding.identity_interval
+        if future is None:
+            return
         binding.identity_pending_generation = generation
-        binding.identity_deadline = time.monotonic() + 1.0
+        binding.identity_deadline = now + 1.0
         binding.identity_future = future
 
         def received(done):
@@ -610,6 +725,9 @@ class RosBridge(Node):
                 ):
                     if binding.state_generation != generation:
                         binding.reset_operations()
+                        if binding.state_generation is not None:
+                            binding.cancel_parameter_read()
+                            binding.parameter_interval = 0.0
                     binding.state_generation = generation
                     stamp = client.description_source_timestamp
                     binding.state_source_floor = stamp if stamp > 0 else None
@@ -663,8 +781,8 @@ class RosBridge(Node):
         client.configure_polling = lambda angles, force, **rates: self._set_polling(
             root, binding, angles, force, **rates
         )
-        client.configure_angle_echo = lambda enabled: self._set_angle_echo(
-            binding, enabled
+        client.configure_angle_echo = lambda enabled, lease: self._set_angle_echo(
+            binding, enabled, lease
         )
         try:
             self.store.add(root, client)
@@ -954,13 +1072,10 @@ class RosBridge(Node):
         client = binding.parameter_list if listing else binding.parameters
         if binding.pending is not None:
             if now - binding.requested_at > 2.0:
-                client.remove_pending_request(binding.pending)
-                binding.pending.cancel()
-                binding.pending = None
+                binding.cancel_parameter_read()
             return
-        if now - binding.requested_at < 2.0 or not client.service_is_ready():
+        if now - binding.requested_at < binding.parameter_interval:
             return
-        binding.requested_at = now
         names = [
             k
             for k in (
@@ -974,7 +1089,21 @@ class RosBridge(Node):
         request = (
             ListParameters.Request() if listing else GetParameters.Request(names=names)
         )
-        binding.pending = client.call_async(request)
+        try:
+            if not client.service_is_ready():
+                return
+            binding.pending = client.call_async(request)
+        except RuntimeError as error:
+            logging.getLogger(__name__).warning(
+                "%s parameter query failed: %s", root, error
+            )
+            binding.pending = None
+        binding.requested_at = now
+        binding.parameter_interval = min(
+            _MAX_READ_INTERVAL_S, max(2.0, binding.parameter_interval * 2)
+        )
+        if binding.pending is None:
+            return
 
         def complete(future):
             if self.bindings.get(root) is not binding or future is not binding.pending:
@@ -984,8 +1113,9 @@ class RosBridge(Node):
                 return
             if listing:
                 binding.declared_parameters = frozenset(future.result().result.names)
-                binding.requested_at = 0.0
+                binding.parameter_interval = 0.0
                 return
+            binding.parameter_interval = 2.0
             values = {}
             result = future.result().values
             for name, value in zip(names, result):
@@ -1039,7 +1169,11 @@ class RosBridge(Node):
                 if configurable:
                     remember_rates(binding.resume_rates, values)
                 values.update(
-                    angle_echo_configurable="angle_echo_test" in values,
+                    angle_echo_configurable="angle_echo_test" in values
+                    and (
+                        values["angle_echo_test"]
+                        or "angle_echo_renew" in binding.declared_parameters
+                    ),
                     polling_configurable=configurable,
                     polling_uncertain=not configurable,
                     **_resume_rates(binding.resume_rates, values),
@@ -1049,30 +1183,43 @@ class RosBridge(Node):
                         device = self.store.devices[root]
                         if configurable:
                             mark_resumed_samples(device, values)
+                        if device.echo_lease and not values.get("angle_echo_test"):
+                            self.store._release(device)
                         device.connection = values
 
         binding.pending.add_done_callback(complete)
 
-    def _set_angle_echo(self, binding, enabled):
-        if "angle_echo_test" not in (binding.declared_parameters or ()):
+    def _set_angle_echo(self, binding, enabled, lease=""):
+        declared = binding.declared_parameters or ()
+        if "angle_echo_test" not in declared:
             raise RuntimeError("当前驱动未提供角度收发测试，请更新驱动")
-        with binding.settings_lock:
-            binding.settings_revision += 1
-            binding.settings_busy = True
-        try:
-            request = SetParametersAtomically.Request(
-                parameters=[
-                    Parameter("angle_echo_test", value=enabled).to_parameter_msg()
-                ]
+        parameters = []
+        if lease:
+            if "angle_echo_renew" not in declared:
+                raise RuntimeError("当前驱动不支持独立续租，请更新驱动")
+            parameters.append(
+                Parameter("angle_echo_renew", value=lease).to_parameter_msg()
             )
+        elif enabled is None:
+            raise RuntimeError("收发测试租约已失效")
+        if enabled is not None:
+            parameters.append(
+                Parameter("angle_echo_test", value=enabled).to_parameter_msg()
+            )
+            with binding.settings_lock:
+                binding.settings_revision += 1
+                binding.settings_busy = True
+        try:
+            request = SetParametersAtomically.Request(parameters=parameters)
             result = self._call_parameters(binding, binding.setter, request).result
             if not result.successful:
                 raise RuntimeError(result.reason or "驱动拒绝收发测试设置")
-            return {"angle_echo_test": enabled}
+            return {"angle_echo_test": enabled is not False}
         finally:
-            with binding.settings_lock:
-                binding.settings_revision += 1
-                binding.settings_busy = False
+            if enabled is not None:
+                with binding.settings_lock:
+                    binding.settings_revision += 1
+                    binding.settings_busy = False
 
     @staticmethod
     def _call_parameters(binding, client, request, timeout=2.0):
@@ -1174,14 +1321,7 @@ class RosBridge(Node):
         with self.store.lock:
             device = self.store.devices[root]
             self.store.remove(root)
-        if binding.pending is not None:
-            client = (
-                binding.parameter_list
-                if binding.declared_parameters is None
-                else binding.parameters
-            )
-            client.remove_pending_request(binding.pending)
-            binding.pending.cancel()
+        binding.cancel_parameter_read()
         for subscription in (
             *binding.subscriptions,
             *binding.force_subscriptions.values(),

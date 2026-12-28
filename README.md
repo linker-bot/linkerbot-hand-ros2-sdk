@@ -12,8 +12,8 @@ This repository contains three independently discoverable ROS 2 packages:
 
 Use ROS 2 Humble on Ubuntu 22.04 or Jazzy on Ubuntu 24.04. Use the matching
 system Python and a separate workspace for each ROS distribution.
-Clone only this repository. Installing `linkerbot-hand` with pip also installs
-Transport and the CAN, CAN FD and RS485 Python dependencies.
+Before building the workspace, install `linkerbot-hand==2.1.0` and `linkerbot-transport[all]==2.1.0`
+[from PyPI or local wheels](linkerbot_hand_ros/docs/quick_start.md#native-sdk-wheels).
 
 1. [Install and build](linkerbot_hand_ros/docs/quick_start.md).
 2. [Prepare the adapter](linkerbot_hand_ros/docs/connection.md), then launch one hand:
@@ -35,7 +35,11 @@ Transport and the CAN, CAN FD and RS485 Python dependencies.
 
 Open the [Web console](linkerbot_hand_ros/docs/gui.md) with `ros2 launch linkerbot_hand_gui hand_gui.launch.py`.
 
-A30 preview support requires the companion SDK; see the [A30 guide](linkerbot_hand_ros/docs/a30.md).
+If a single HOP candidate lacks only its side, supply `side:=right` or `side:=left` in discovery mode. For [A30](linkerbot_hand_ros/docs/a30.md), an omitted manual side defaults to left and is marked unverified. An ID does not establish the side.
+
+Update the driver and Web console together. Stopping the angle echo test in ROS invalidates the browser's renewal. If angle polling is off, the first single-joint edit after control changes hands needs a fresh full-hand reading. See [Web controls](linkerbot_hand_ros/docs/gui.md).
+
+Humble and Jazzy both use `~/state/force_<field>` for tactile data. Optional `~/joint_states.position` contains SDK raw values, not arm radians. For joint hardware recordings with the updated Arm ROS 2 driver, use `feedback_stamp_clock: system` on the arm and leave `use_sim_time=false` on the hand.
 
 Project-specific validation commands are documented in [Development checks](DEVELOPMENT.md).
 

@@ -13,15 +13,15 @@
 ```bash
 source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-在虚拟环境中升级 SDK，用现有的 `origin` 快进 ROS 2 仓库。Transport 由 pip 自动管理。
-若之前用 `pip install -e` 安装过 SDK 或 Transport，或安装过同版本的预发布源码包，
-切换到 PyPI 时请在下方 `pip install` 命令中加上 `--force-reinstall`，本地源码目录会保留。
-1.1.0 发布前试用请使用[快速开始](quick_start.md)中的临时安装命令。
+从 PyPI 更新到配套的 2.1.0，然后快进 ROS 2 仓库。若使用[本地 wheel](quick_start.md#原生-sdk-安装包)，
+请设置两个文件路径，并将第一条命令替换为 `python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"`。
 
 ```bash
-python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
+python -m pip check
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main
 ```

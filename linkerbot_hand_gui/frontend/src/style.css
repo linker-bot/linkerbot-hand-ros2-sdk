@@ -165,3 +165,41 @@
 .joint-header .muted { margin-left: 0; }
 .hand-poses { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; }
 .hand-poses .button { min-height: 32px; padding: 4px 12px; }
+.heading-metadata strong, .rate-grid, .actual-frequency { font-variant-numeric: tabular-nums; }
+/* Leave room for changing Hz values without moving the other header fields. */
+@media (min-width: 701px) {
+  .heading-metadata > div:last-child strong { min-width: 20ch; }
+}
+.controls { --target-blue: #2165d9; --feedback-gray: #7b828b; }
+.joint-legend { display: flex; gap: 12px; white-space: nowrap; }
+.joint-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.joint-legend span::before { content: ""; width: 9px; height: 9px; background: var(--target-blue); border-radius: 50%; }
+.joint-legend span + span::before { width: 16px; height: 6px; border-radius: 3px; background: var(--feedback-gray); }
+.joint-track { position: relative; min-width: 0; }
+.joint-track input[type=range] {
+  position: relative; display: block; appearance: none; background: transparent;
+  padding: 0; border: 0; accent-color: var(--target-blue); touch-action: pan-y;
+}
+.joint-track input::-webkit-slider-runnable-track { height: 4px; background: transparent; }
+.joint-track input::-moz-range-track { height: 4px; background: transparent; }
+.joint-track input::-moz-range-progress { background: transparent; }
+.joint-track input::-webkit-slider-thumb {
+  appearance: none; margin-top: -5px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--target-blue); box-shadow: 0 0 0 1.5px white;
+}
+.joint-track input::-moz-range-thumb {
+  width: 14px; height: 14px; border: 0; border-radius: 50%;
+  background: var(--target-blue); box-shadow: 0 0 0 1.5px white;
+}
+/* Range values span the distance between the two thumb centres. */
+.feedback-rail {
+  position: absolute; inset: 50% 7px auto; transform: translateY(-50%); pointer-events: none;
+  height: 6px; border-radius: 3px; background: #e6e9ed; overflow: hidden;
+}
+.feedback-fill { display: block; height: 100%; background: var(--feedback-gray); }
+.joint-row .joint-number { color: var(--target-blue); }
+.joint-row .actual { color: #505963; font-variant-numeric: tabular-nums; }
+.joint-row input:disabled { opacity: 1; cursor: not-allowed; }
+.joint-row .joint-number:disabled { background: #f2f5f8; border-color: transparent; }
+.joint-track input[data-empty]::-webkit-slider-thumb { opacity: 0; }
+.joint-track input[data-empty]::-moz-range-thumb { opacity: 0; }

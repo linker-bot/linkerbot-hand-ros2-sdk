@@ -5,7 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 import rclpy
+from fakes_v1 import DeviceBuilder
 from linkerbot_hand import (
+    SUPPORTED_MODELS,
     CommandStage,
     HandSide,
     ProtocolKind,
@@ -14,7 +16,6 @@ from linkerbot_hand import (
     ValidationError,
 )
 from linkerbot_hand.api.can_configuration import CANConfiguration
-from linkerbot_hand.capabilities.registry import get_declared_capabilities
 from linkerbot_hand.discovery import DiscoveryAddress, DiscoveryConfig
 from linkerbot_hand_ros.can_settings import configure_can
 from linkerbot_hand_ros.discovery_deployment import (
@@ -34,17 +35,19 @@ from linkerbot_hand_ros.transport_factory import TransportFactories, create_hand
 from rclpy.lifecycle import TransitionCallbackReturn
 from rclpy.parameter import Parameter
 from test_discovery_launch import _hand_launch
-from test_discovery_startup import _candidate, _report
+from test_discovery_startup import _candidate, _partial, _report
 from test_transport_factory import ConstructorSpy, NoIOTransport
 
 from linkerbot_hand_msgs.srv import ConfigureCAN
+
+HOP_MODELS = ("L6", "O6", "O30") + (("O6B",) if "O6B" in SUPPORTED_MODELS else ())
 
 
 def parameters(**updates):
     return {**PARAMETER_DEFAULTS, **updates}
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "O30"])
+@pytest.mark.parametrize("model", HOP_MODELS)
 @pytest.mark.parametrize("side", ["left", "right"])
 @pytest.mark.parametrize("wire", ["can", "can_fd"])
 def test_manual_hop_profile_reaches_real_sdk_and_transport_without_io(
@@ -118,10 +121,6 @@ def test_invalid_hop_configuration_rejected_before_construction(updates):
 
 def hop_candidate(model, wire, brs=False):
     base = _candidate(model, HandSide.RIGHT)
-    caps = get_declared_capabilities(
-        model, side="right", protocol="hop", transport_kind=wire
-    )
-    caps = replace(caps, identity=replace(caps.identity, verified=True))
     channel = replace(
         base.channel,
         probe_protocols=(wire,),
@@ -138,7 +137,7 @@ def hop_candidate(model, wire, brs=False):
     )
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "O30"])
+@pytest.mark.parametrize("model", HOP_MODELS)
 @pytest.mark.parametrize(
     "wire,brs",
     [
@@ -156,6 +155,7 @@ def test_discovered_node_uses_full_sdk_recipe_and_locks_static_parameters(
     try:
         assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         config = node._configuration
+        assert config.model == model
         assert config.declared_capabilities.protocol.value == "hop"
         assert not hasattr(candidate, "capabilities")
         assert config.device_config.hop_request_id == 0x123
@@ -171,7 +171,35 @@ def test_discovered_node_uses_full_sdk_recipe_and_locks_static_parameters(
         rclpy.try_shutdown()
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "O30"])
+@pytest.mark.parametrize("model", HOP_MODELS)
+def test_hop_explicit_side_reuses_original_partial_candidate(model):
+    candidate = replace(
+        _partial(hop_candidate(model, TransportKind.CAN)), reported_side=None
+    )
+    selected = select_hands(
+        DiscoveryConfig(),
+        single_namespace="",
+        single_side="right",
+        scan=lambda _: _report(candidate),
+    )
+    binding = deployment_from_selection(DiscoveryConfig(), selected, False)
+    selected = select_hands(
+        DiscoveryConfig(),
+        deployment=binding,
+        scan=lambda _: _report(candidate),
+    )
+    assert selected[0].candidate is candidate
+    assert selected[0].binding.match["side"] == "right"
+    assert "reported_side" not in selected[0].binding.match
+    device = candidate.create_hand_device(side=selected[0].binding.match["side"])
+    try:
+        assert device._get_profile().side is HandSide.RIGHT
+        assert device._get_profile().model == model
+    finally:
+        device.close()
+
+
+@pytest.mark.parametrize("model", HOP_MODELS)
 def test_discovery_selection_and_persisted_binding_validate_hop_tactile(
     model, tmp_path
 ):
@@ -189,6 +217,7 @@ def test_discovery_selection_and_persisted_binding_validate_hop_tactile(
     save_deployment(path, deployment)
     loaded = load_deployment(path)
     assert loaded.hands[0].parameters["force_fn_hz"] == 10.0
+    assert loaded.hands[0].match["model"] == model
     assert loaded.hands[0].match["wire_protocol"] == "can"
 
 
@@ -206,13 +235,14 @@ def test_discovery_launch_rejects_manual_hop_overrides(name, value):
         _hand_launch({"discover": "true", name: value})
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "O30"])
-def test_vendor_adapter_constructs_classic_hop_without_io(model):
+@pytest.mark.parametrize("model", HOP_MODELS)
+@pytest.mark.parametrize("wire", ["can", "can_fd"])
+def test_vendor_adapter_constructs_hop_without_io(model, wire):
     config = read_driver_configuration(
         parameters(
             model=model,
             protocol="hop",
-            hop_transport="can",
+            hop_transport=wire,
             transport_json='{"backend":"vendor_canfd"}',
         ).__getitem__
     )
@@ -225,7 +255,7 @@ def test_vendor_adapter_constructs_classic_hop_without_io(model):
         ),
     )
     try:
-        assert device._get_profile().transport.kind is TransportKind.CAN
+        assert device._get_profile().transport.kind is TransportKind(wire)
         assert len(vendor.calls) == 1
         assert transport.io_calls == 0
     finally:
@@ -253,7 +283,10 @@ def test_mode_service_reconnects_verifies_and_saves(
     )
     expected = replace(before, interface_type=2 if target == "can_fd" else 1)
     device, alternate = Mock(), Mock()
-    device._get_profile.return_value = alternate._get_profile.return_value = caps
+    device._get_profile.return_value = caps
+    alternate._get_profile.return_value = replace(
+        caps, transport=replace(caps.transport, kind=TransportKind(target))
+    )
     device.get_can_configuration.return_value = before
     alternate.get_can_configuration.return_value = expected
     alternate.save_parameters.return_value.wait.return_value = CommandStage.ACKNOWLEDGED
@@ -282,3 +315,150 @@ def test_mode_service_reconnects_verifies_and_saves(
     assert result_config.device_config.hop_transport is TransportKind(target)
     assert response.can_switch_mode and response.saved
     assert response.mode == response.active_mode == target
+
+
+def test_brs_write_changes_device_register_not_host_tx_policy():
+    configuration = read_driver_configuration(
+        parameters(model="O30", hop_brs=False).__getitem__
+    )
+    caps = configuration.declared_capabilities
+    caps = replace(
+        caps, identity=replace(caps.identity, verified=True, serial_number="hand")
+    )
+    before = CANConfiguration(1, 2, False, 1_000_000, 5_000_000)
+    device = Mock()
+    device._get_profile.return_value = caps
+    device.get_can_configuration.side_effect = [before, replace(before, brs=True)]
+    adopt = Mock()
+    result = ConfigureCAN.Response()
+    configure_can(
+        device,
+        configuration,
+        None,
+        ConfigureCAN.Request(action="brs", brs=True, serial_number="hand"),
+        result,
+        adopt,
+    )
+    assert result.brs
+    device.set_can_brs.assert_called_once_with(True)
+    adopt.assert_called_once_with(device, configuration)
+    assert not configuration.device_config.hop_brs
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["success", "identity", "fallback_identity", "readback", "activate", "write"],
+)
+def test_switch_requires_verified_owner_and_preserves_new_route(monkeypatch, outcome):
+    rclpy.init()
+    builder = DeviceBuilder()
+    node = LinkerbotHandNode(
+        device_factory=builder,
+        parameter_overrides=[
+            Parameter("model", value="O30"),
+            Parameter("protocol", value="hop"),
+            Parameter("hop_transport", value="can_fd"),
+            Parameter(
+                "transport_json",
+                value='{"backend":"socketcan","channel":"can0","data_bitrate":5000000}',
+            ),
+        ],
+    )
+    before = CANConfiguration(1, 2, False, 1_000_000, 5_000_000)
+    after = replace(before, interface_type=1)
+
+    def set_serial(serial):
+        runtime = builder.latest_runtime
+        caps = runtime.capabilities
+        runtime.capabilities = replace(
+            caps, identity=replace(caps.identity, serial_number=serial)
+        )
+
+    def alternate(configuration, **_):
+        hand = builder(configuration)
+        original_open = hand.open
+
+        def open_hand():
+            if outcome == "fallback_identity":
+                raise RuntimeError("old mode still in effect")
+            original_open()
+            set_serial("wrong" if outcome == "identity" else "original")
+
+        monkeypatch.setattr(hand, "open", open_hand)
+        monkeypatch.setattr(
+            hand,
+            "get_can_configuration",
+            lambda: before if outcome == "readback" else after,
+        )
+        return hand
+
+    monkeypatch.setattr("linkerbot_hand_ros.can_settings.create_hand_device", alternate)
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        set_serial("original")
+        original = node._device
+        runtime = builder.latest_runtime
+        monkeypatch.setattr(original, "get_can_configuration", lambda: before)
+        old_token = node._interfaces.commands._activation
+
+        def write(mode):
+            assert mode == "can"
+            assert not node._active and not node._interfaces._gate.open
+            assert not node._interfaces._state_worker.active
+            original.close()
+            if outcome == "write":
+                raise RuntimeError("write interrupted")
+            if outcome == "fallback_identity":
+                runtime.capabilities = replace(
+                    runtime.capabilities,
+                    identity=replace(
+                        runtime.capabilities.identity, serial_number="wrong"
+                    ),
+                )
+
+        monkeypatch.setattr(original, "set_can_mode", write)
+        if outcome == "activate":
+            monkeypatch.setattr(
+                node._interfaces,
+                "activate",
+                Mock(side_effect=RuntimeError("activation failed")),
+            )
+        result = node._can_configuration(
+            ConfigureCAN.Request(action="mode", mode="can", serial_number="original"),
+            ConfigureCAN.Response(),
+        )
+        assert len(runtime.polling_plans) == 1
+        if outcome != "success":
+            assert not result.success and "cleanup" in result.message
+            assert not node._active
+            assert not node._interfaces._state_worker.active
+            assert all(
+                not f.runtime.health.connected
+                for f in builder.runtime_factories
+                if f.runtime is not None
+            )
+            if outcome == "fallback_identity":
+                assert "序列号" in result.message
+            assert node.trigger_activate() == TransitionCallbackReturn.FAILURE
+            assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+            return
+        assert result.success, result.message
+        assert node._active and node._interfaces._gate.open
+        node._interfaces.commands._route(
+            lambda: pytest.fail("old subscription"), old_token
+        )
+        assert node.get_parameter("hop_transport").value == "can"
+        assert node._interfaces.snapshot.connection_generation == 2
+        assert node.set_parameters_atomically(
+            [Parameter("angles_hz", value=12.0)]
+        ).successful
+        assert node._configuration.device_config.hop_transport is TransportKind.CAN
+        assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert builder.calls[-1].device_config.hop_transport is TransportKind.CAN
+        assert builder.calls[-1].transport.data_bitrate is None
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()

@@ -13,7 +13,8 @@ ros2 launch linkerbot_hand_ros hand.launch.py \
 ```
 
 The `socketcan` backend chooses classic CAN or FD from the model capability.
-Models are case-insensitive: `l6`, `o6`, `l20lite` (also `l20-lite`), `l20`, `o20`, `l30`, `o30`.
+Models are case-insensitive and come from the installed SDK, for example
+`l6`, `o6`, `o6b`, `l20lite` (also `l20-lite`), `l20`, `l30`, `o30` and `a30`.
 Use `left` or `right` except for L30, whose configured side must be empty:
 
 ```bash
@@ -22,27 +23,22 @@ ros2 launch linkerbot_hand_ros hand.launch.py \
   transport_json:='{"backend":"socketcan","channel":"can0"}'
 ```
 
-## O6/O30 HOP over classic CAN or CAN FD
+## HOP over classic CAN or CAN FD
 
 Select the protocol and the device's **current** wire format explicitly:
 
 ```bash
 ros2 launch linkerbot_hand_ros hand.launch.py \
   model:=o6 side:=right protocol:=hop hop_transport:=can \
-  hop_request_id:=1 hop_brs:=false \
   transport_json:='{"backend":"socketcan","channel":"can0"}'
 ```
 
-Use `hop_transport:=can_fd` for CAN FD; the same parameters apply to O30.
-Empty `protocol` retains SDK defaults (O6: Legacy, O30: HOP), while request ID
-`-1` retains SDK defaults (O6: 1; O30: right 1, left 2). These static parameters
-select host-side control only. They do not switch the device mode or configure
-the host interface. Prepare matching bitrates before launch.
-
-For device mode switching, stop ROS and other command producers and use the
-Hand Python SDK's `examples/hop_can_mode.py`. Saving requires explicit `--save`;
-a pending mode needs a controlled device restart and another check. ROS exposes
-no mode-switch or automatic Flash-save service.
+Use `hop_transport:=can_fd` for CAN FD. The same parameters apply to O30 and [O6B](o6.md#o6b).
+If the protocol is omitted, O6 defaults to Legacy. O6B and O30 require HOP.
+For [A30](a30.md), set the actual side, request ID and nominal bitrate.
+For other HOP models, leave `hop_request_id` at `-1` to use the SDK default, or set the known request ID.
+These settings select host-side communication. Prepare matching bitrates and BRS
+before launch.
 
 With `discover:=true`, omit manual protocol/endpoint parameters. The SDK discovery
 recipe owns protocol, frame format, request ID and BRS; configure probe IDs/BRS
@@ -54,7 +50,7 @@ Install the vendor driver/library with matching process architecture: `libcanbus
 `HCanbus.dll` on Windows. By default, `linkerbot-transport` searches the system for the library.
 For a custom location, set `LINKERBOT_CANFD_LIB` to the full path of the library file.
 
-O6 with `protocol:=hop`, O20, L30 and O30 can use the manual `vendor_canfd` backend:
+HOP devices and CAN FD L30 can use the manual `vendor_canfd` backend:
 
 ```bash
 ros2 launch linkerbot_hand_ros hand.launch.py \

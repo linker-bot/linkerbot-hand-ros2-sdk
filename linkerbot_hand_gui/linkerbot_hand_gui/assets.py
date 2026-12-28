@@ -12,6 +12,8 @@ from xml.etree import ElementTree as ET
 
 import yaml
 
+from .poses import dashboard_model
+
 _SIX_NAMES = ("thumb_flex", "thumb_abd", "index", "middle", "ring", "pinky")
 _L20_NAMES = (
     "thumb_flex",
@@ -147,7 +149,7 @@ class ModelCatalog:
         if not description:
             return {"available": False, "reason": "等待设备型号与侧别"}
         identity = description
-        model = identity["model"].lower()
+        model = dashboard_model(identity["model"]).lower()
         # L30 configured side is not_applicable; only reported evidence can
         # choose the left/right model. Never infer it from a node ID.
         side = (device_info or {}).get("reported_side") or identity.get("side")
@@ -172,7 +174,12 @@ class ModelCatalog:
         if not relative:
             return {
                 "available": False,
-                "reason": self.error or "未安装该型号或侧别的模型",
+                "asset": model,
+                "reason": (
+                    "A30 暂无专用三维模型，可查看关节曲线"
+                    if model == "a30"
+                    else self.error or "未安装该型号或侧别的模型"
+                ),
             }
         try:
             return self._describe_installed(description, relative, key, model, side)
@@ -184,7 +191,11 @@ class ModelCatalog:
             ET.ParseError,
             yaml.YAMLError,
         ) as error:
-            return {"available": False, "reason": f"模型配置不兼容: {error}"}
+            return {
+                "available": False,
+                "asset": model,
+                "reason": f"模型配置不兼容: {error}",
+            }
 
     def _describe_installed(self, device_description, relative, key, model, side):
         urdf = self.file(relative)
@@ -200,6 +211,7 @@ class ModelCatalog:
         }
         description = {
             "available": True,
+            "asset": model,
             "urdf_url": f"/models/{relative}?v={self.token}",
             "revision": self.manifest["revision"],
             "binding": [],

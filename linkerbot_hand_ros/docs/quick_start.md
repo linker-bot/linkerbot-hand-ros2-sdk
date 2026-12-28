@@ -45,6 +45,7 @@ rosdep update --rosdistro "${LINKERBOT_ROS_DISTRO}"
 source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 /usr/bin/python3 -m venv --system-site-packages "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 python -m pip install --upgrade pip
 ```
 
@@ -52,16 +53,35 @@ colcon reuses Ubuntu-provided setuptools/wheel. Do not upgrade setuptools with p
 
 ## 2. Install the SDK and clone the ROS 2 repository
 
-Install `linkerbot-hand` in the active venv. pip installs Transport and the Python dependencies
-for CAN, CAN FD and RS485. See [adapter setup](manual_connection.md) for device drivers and
+See [adapter setup](manual_connection.md) for device drivers and
 the MiniCANFD vendor library. For an existing workspace, follow the [update guide](update.md).
 
+### Native SDK wheels
+
+Install from PyPI in the activated venv:
+
 ```bash
-python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
 ```
 
-To try 1.1.0 before it reaches PyPI, replace the command above with
-`python -m pip install --upgrade https://github.com/linker-bot/linkerbot-hand-python-sdk/archive/refs/heads/main.zip`.
+Alternatively, set `TRANSPORT_WHEEL` and `HAND_WHEEL` to the paths of matching local 2.1.0 wheels.
+Use a full Transport wheel with native Hand bindings for your CPU and Python version
+(cp310 for Humble or cp312 for Jazzy):
+
+```bash
+python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"
+```
+
+After either installation, verify the dependencies and check that your model is listed:
+
+```bash
+python -m pip check
+python -c 'from linkerbot_hand import SUPPORTED_MODELS; print(SUPPORTED_MODELS)'
+```
+
+The Web console shares the driver’s SDK environment. To run Arm ROS 2 alongside it,
+follow the [Arm installation guide](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/en/INSTALLATION.md#paired-sdk)
+for Arm 2.1.0 and share one full Transport wheel with both bindings.
 
 Clone only the ROS 2 repository:
 
@@ -97,6 +117,8 @@ The GUI executable list should include `linkerbot_hand_gui hand_web`, and the
 message definition should display successfully. These checks perform no device I/O
 and open no graphical windows. Resolve every rosdep error; a `pkg_resources` deprecation warning alone is not a failure.
 CMake explicitly uses the active Python interpreter to match the ROS ABI.
+The `PYTHONPATH` setting also lets the system `ros2 launch` command import the SDK
+from that venv.
 
 ## 4. Load each terminal
 
@@ -108,6 +130,7 @@ After installation and build, run the matching group in every fresh terminal.
 export LINKERBOT_ROS_DISTRO=humble
 source /opt/ros/humble/setup.bash
 source ~/venvs/linkerbot-hand-humble/bin/activate
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 source ~/linkerbot_humble_ws/install/setup.bash
 ```
 
@@ -117,6 +140,7 @@ source ~/linkerbot_humble_ws/install/setup.bash
 export LINKERBOT_ROS_DISTRO=jazzy
 source /opt/ros/jazzy/setup.bash
 source ~/venvs/linkerbot-hand-jazzy/bin/activate
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 source ~/linkerbot_jazzy_ws/install/setup.bash
 ```
 

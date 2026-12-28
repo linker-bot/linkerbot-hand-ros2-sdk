@@ -8,7 +8,7 @@
 例如 `/linkerbot_hand/state/force_fn` 和 `/linkerbot_hand/state/force_fns`。
 ROS 只投影 SDK 缓存，不增加 CAN 查询。
 
-| 字段 | 含义 | 旧协议 L6/O6、L30/O20 | L20Lite | O30 |
+| 字段 | 含义 | 旧协议 L6/O6、L30 | L20Lite | O30 |
 | --- | --- | --- | --- | --- |
 | fn | 测点法向力 / 点阵原值 | 支持 | B1–B5 点阵 | 依实际 descriptor |
 | fns | 法向汇总原值 | 不支持 | 0x20 五指标量 | 依实际 descriptor |

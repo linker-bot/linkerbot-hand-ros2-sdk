@@ -42,6 +42,7 @@ rosdep update --rosdistro "${LINKERBOT_ROS_DISTRO}"
 source "/opt/ros/${LINKERBOT_ROS_DISTRO}/setup.bash"
 /usr/bin/python3 -m venv --system-site-packages "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}"
 source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 python -m pip install --upgrade pip
 ```
 
@@ -49,16 +50,32 @@ colcon 复用 Ubuntu 提供的 setuptools/wheel，不要用 pip 升级这个构�
 
 ## 2. 安装 SDK，克隆 ROS 2 仓库
 
-在上一步的虚拟环境中安装 `linkerbot-hand`。pip 会自动安装 Transport 和 CAN、CAN FD、
-RS485 的 Python 依赖。适配器驱动和 MiniCANFD 厂商库请按[接口说明](manual_connection.md)准备。
+适配器驱动和 MiniCANFD 厂商库请按[接口说明](manual_connection.md)准备。
 已有工作空间请按[更新指南](update.md)操作。
 
+### 原生 SDK 安装包
+
+在已激活的虚拟环境中从 PyPI 安装：
+
 ```bash
-python -m pip install --upgrade 'linkerbot-hand>=1.1.0,<2'
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
 ```
 
-若在 1.1.0 发布到 PyPI 前试用，请将上面的安装命令替换为
-`python -m pip install --upgrade https://github.com/linker-bot/linkerbot-hand-python-sdk/archive/refs/heads/main.zip`。
+也可改用本地 wheel。将 `TRANSPORT_WHEEL`、`HAND_WHEEL` 设为配套的 2.1.0 文件路径。
+完整 Transport wheel 须含手部原生绑定，并匹配主机架构和 Python 版本（Humble 为 cp310，Jazzy 为 cp312）：
+
+```bash
+python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"
+```
+
+任选一种方式安装后，检查依赖和所用型号：
+
+```bash
+python -m pip check
+python -c 'from linkerbot_hand import SUPPORTED_MODELS; print(SUPPORTED_MODELS)'
+```
+
+Web 与驱动共用 SDK。同一环境还运行 Arm ROS 2 时，按[机械臂安装说明](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/INSTALLATION.md#paired-sdk)安装配套的 Arm 2.1.0，共用一份含 Arm 和 Hand 绑定的完整 Transport wheel。
 
 只需克隆 ROS 2 仓库：
 
@@ -93,6 +110,7 @@ ros2 interface show linkerbot_hand_msgs/msg/HandJointCommand
 应包含 `linkerbot_hand_gui hand_web`，消息定义应正常显示。以上检查不连接设备或打开图形窗口。
 rosdep 的实际错误必须处理，单独的 `pkg_resources` 弃用警告不代表失败。
 构建命令显式指定当前 Python，避免 CMake 选择与 ROS ABI 不匹配的解释器。
+`PYTHONPATH` 也让系统自带的 `ros2 launch` 能找到虚拟环境中的 SDK。
 
 ## 4. 每个终端加载环境
 
@@ -104,6 +122,7 @@ rosdep 的实际错误必须处理，单独的 `pkg_resources` 弃用警告不�
 export LINKERBOT_ROS_DISTRO=humble
 source /opt/ros/humble/setup.bash
 source ~/venvs/linkerbot-hand-humble/bin/activate
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 source ~/linkerbot_humble_ws/install/setup.bash
 ```
 
@@ -113,6 +132,7 @@ source ~/linkerbot_humble_ws/install/setup.bash
 export LINKERBOT_ROS_DISTRO=jazzy
 source /opt/ros/jazzy/setup.bash
 source ~/venvs/linkerbot-hand-jazzy/bin/activate
+export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 source ~/linkerbot_jazzy_ws/install/setup.bash
 ```
 

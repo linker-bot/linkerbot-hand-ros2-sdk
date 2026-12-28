@@ -38,6 +38,7 @@ def command_status_to_message(
     monotonic_now: float,
     ros_now_ns: int,
     include_history: bool = False,
+    history=None,
 ) -> HandCommandStatus:
     """Snapshot one handle without waiting for a later command stage."""
 
@@ -50,7 +51,8 @@ def command_status_to_message(
         raise ValidationError("publisher_stamp must be builtin_interfaces/Time")
     if handle.command_id > _UINT64_MAX:
         raise ValidationError("command_id must fit uint64")
-    history = handle.history
+    if history is None:
+        history = handle.history
     latest = history[-1]
     error = handle.error if latest.stage is CommandStage.FAILED else None
     return HandCommandStatus(

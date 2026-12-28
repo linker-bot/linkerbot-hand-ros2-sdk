@@ -19,6 +19,11 @@ from rclpy.parameter import Parameter
 from linkerbot_hand_msgs.srv import GetStallProtection
 
 
+def _published_topics(node):
+    # Local publishers are registered before DDS updates its discovery graph.
+    return {publisher.topic_name for publisher in node.publishers}
+
+
 @pytest.mark.parametrize("model", ["O30", "L6", "O6"])
 def test_hop_driver_and_default_client_expose_only_supported_objects(model):
     rclpy.init()
@@ -184,9 +189,7 @@ def test_client_rolls_back_publishers_when_capability_update_fails(monkeypatch):
         o30 = verified("O30")
         client._update_description(o30)
         publishers = dict(client._raw_publishers)
-        names = node.get_publisher_names_and_types_by_node(
-            node.get_name(), node.get_namespace()
-        )
+        names = _published_topics(node)
         create_publisher = node.create_publisher
 
         def fail_after_partial_creation(kind, topic, *args, **kwargs):
@@ -199,12 +202,7 @@ def test_client_rolls_back_publishers_when_capability_update_fails(monkeypatch):
             client._update_description(verified("L6"))
         assert client._description is o30
         assert client._raw_publishers == publishers
-        assert (
-            node.get_publisher_names_and_types_by_node(
-                node.get_name(), node.get_namespace()
-            )
-            == names
-        )
+        assert _published_topics(node) == names
         monkeypatch.setattr(node, "create_publisher", create_publisher)
         client._update_description(verified("L6"))
         assert "torques" in client._raw_publishers
@@ -225,13 +223,7 @@ def test_client_creates_only_requested_supported_publishers():
                 replace(profile, identity=replace(profile.identity, verified=True))
             )
         )
-        names = {
-            name
-            for name, _ in node.get_publisher_names_and_types_by_node(
-                node.get_name(), node.get_namespace()
-            )
-            if "/command/" in name
-        }
+        names = {name for name in _published_topics(node) if "/command/" in name}
         assert names == {"/linkerbot_hand/command/speeds"}
     finally:
         client.destroy()
@@ -252,12 +244,7 @@ def test_client_removes_obsolete_publishers_after_capability_changes():
                     replace(profile, identity=replace(profile.identity, verified=True))
                 )
             )
-            names = {
-                name
-                for name, _ in node.get_publisher_names_and_types_by_node(
-                    node.get_name(), node.get_namespace()
-                )
-            }
+            names = _published_topics(node)
             topic = "/linkerbot_hand/command/torques_limits"
             assert (topic in names) == (profile is l6)
         client._update_description(device_description_to_message(l6))

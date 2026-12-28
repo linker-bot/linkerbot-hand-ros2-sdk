@@ -10,13 +10,26 @@ export function jointLabel(name: string): string {
   if (jointLabels[name]) return jointLabels[name];
   const [finger, ...parts] = name.split('_');
   const suffix = parts.join('_');
-  const labels: Record<string, string> = { root: '根部', tip: '末节', abd: '侧摆', flex: '弯曲', mcp: '掌指', pip: '近指', dip: '远指', roll: '翻转' };
+  const labels: Record<string, string> = {
+    root: '根部', tip: '末节', abd: '侧摆', flex: '弯曲', mcp: '掌指', pip: '近指', dip: '远指',
+    roll: '翻转', yaw: '侧摆', cmc: '腕掌', ip: '指间',
+  };
   return fingerNames[finger] && labels[suffix] ? fingerNames[finger] + labels[suffix] : name;
+}
+export function modelAsset(device: Device): string {
+  return device.model.asset || device.description?.model.toLowerCase() || '';
+}
+function l30Variant(device: Device) {
+  const info = device.description;
+  if (info?.model !== 'L30' || !info.verified) return;
+  if (info.protocol === 'legacy') return { name: 'L30-J', vendor: '京仪' };
+  if (info.protocol === 'l30_z') return { name: 'L30-Z', vendor: '中嘉' };
 }
 export function title(device: Device) {
   const identity = device.description;
   const side = deviceInfo(device)?.reported_side || identity?.side;
-  return `${identity?.model || '待识别设备'} ${side === 'left' ? '左手' : side === 'right' ? '右手' : '侧别待确认'}`;
+  const model = l30Variant(device)?.name || identity?.model || '待识别设备';
+  return `${model} ${side === 'left' ? '左手' : side === 'right' ? '右手' : '侧别待确认'}`;
 }
 export function finite(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value); }
 export function modelJointAngle(binding: NonNullable<Model['binding']>[number], angles: AngleData, joints: Joint[] = []): number | undefined {
@@ -40,6 +53,10 @@ export function protocol(device: Device) {
   const name = (device.description?.protocol || device.connection.protocol || '').trim().toUpperCase();
   const label = transport === 'can_fd' ? 'CAN FD' : transport === 'can' ? 'CAN' : transport || '—';
   if (!transport) return '—';
+  if (device.description?.model === 'L30') {
+    const variant = l30Variant(device);
+    return variant ? `${label} / ${variant.vendor}` : label;
+  }
   if (name === 'HOP') return `HOP ${label}`;
   return name && name !== 'LEGACY' && name !== 'AUTO' ? `${label} / ${name}` : label;
 }
@@ -70,10 +87,20 @@ export function color(value: number | null, minimum: number, maximum: number): s
   return '#' + heatRgb(value, minimum, maximum).toString(16).padStart(6, '0');
 }
 
+// Targets and historical samples never drive the measured fill or the 3D model.
+export function liveAngles(device: Device) {
+  const angles = device.streams.angles;
+  if (!angles || angles.stale || angles.query_disabled || device.connection.angles_hz === 0 ||
+      device.connection.polling_uncertain || !(Number(angles.data.meta.sequence) > 0) ||
+      !device.description?.verified || angles.data.meta.connection_generation !== device.description.connection_generation ||
+      angles.data.raw.length !== device.description.joints.length || !angles.data.raw.every(finite)) return undefined;
+  return angles.data;
+}
+
 // Keep the stored last values intact; all live views share this offline policy.
 export function displayDevice(device: Device, connected: boolean): Device {
   if (connected) return device;
-  return { ...device, ready: false, streams: Object.fromEntries(
+  return { ...device, ready: false, manual_ready: false, streams: Object.fromEntries(
     Object.entries(device.streams).map(([name, stream]) => [name, { ...stream, stale: true }]),
   ) } as Device;
 }

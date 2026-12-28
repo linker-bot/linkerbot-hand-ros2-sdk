@@ -27,7 +27,7 @@ ros2 launch linkerbot_hand_ros hand.launch.py discover:=true
 ros2 launch linkerbot_hand_ros multi_hand.launch.py discover:=true
 ```
 
-单手未发现、身份不完整或发现多只时打印摘要并退出；多只时给出可复制的限定命令：
+默认情况下，单手未发现、身份不完整或发现多只时打印摘要并退出；多只时给出可复制的限定命令：
 
 ```bash
 ros2 launch linkerbot_hand_ros hand.launch.py discover:=true channels:=can0
@@ -35,9 +35,15 @@ ros2 launch linkerbot_hand_ros hand.launch.py discover:=true channels:=can0
 
 `channels` 用逗号分隔 SDK 报告接口名称，例如 `can0`、`pcan:PCAN_USBBUS1`、
 `slcan:COM5`、`minicanfd:0:0`。指定接口缺失不会回退到其他接口。
-自动模式不能同时指定手工 `model`、`side`、`transport_json`；
+自动模式不能同时指定手工 `model`、`transport_json`；
 单手运行参数（如 `angles_hz:=50`）和 `namespace` 仍可使用。
 单手遵循 ROS namespace 规则：相对路径接在外层 `PushRosNamespace` 下，绝对路径保持固定。
+
+若唯一候选是已识别型号的 HOP 手（如 [A30](a30.md)）且仅报 `missing_side`，可明确指定实物侧别，例如
+`ros2 launch linkerbot_hand_ros hand.launch.py discover:=true channels:=can1 side:=right`。
+自动发现没有默认侧别；无法用侧别覆盖设备报告、从多只中挑选或忽略其他身份错误。
+多手扫描仍跳过身份不完整的设备。加载部署文件时，可由该手的 `match.side` 提供侧别；
+其余条件必须全部匹配，包括已记录的 `reported_side`。手工提供的侧别不会被当成设备报告。
 
 多手至少需要一只已验证设备。摘要显示接口、型号、物理侧别、后端和协议，再给出 namespace。
 以下仅为格式示例：

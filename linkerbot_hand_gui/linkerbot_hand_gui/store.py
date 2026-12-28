@@ -24,7 +24,7 @@ from .polling import (
     mark_resumed_samples,
     query_disabled,
 )
-from .poses import pose_values
+from .poses import pose_unavailable, pose_values
 
 HISTORY_SIZE = 240
 MAX_DEVICES = 32
@@ -84,6 +84,8 @@ class CommandClient(Protocol):
         self, angles_enabled: bool | None, force_enabled: bool | None, **rates
     ) -> dict: ...
 
+    def set_angle_echo(self, enabled: bool | None, lease: str = "") -> dict: ...
+
 
 class RequestError(ValueError):
     """A rejected browser operation, with a short user-visible reason."""
@@ -114,9 +116,17 @@ class Device:
     statuses: deque = field(default_factory=lambda: deque(maxlen=64))
     history_overwritten: int = 0
     paused: bool = False
+    # The owner retains its last accepted target. Only the lease expires;
+    # another browser may then take over without inheriting that target.
     owner: str | None = None
     lease_until: float = 0.0
+    echo_lease: str = ""
+    echo_start_id: int = 0
     target: list[float] | None = None
+    initial_angles: list[float] | None = None
+    # A stopped stream remains visible as history, not as an edit baseline
+    # after control is released, paused, or a submit may have moved the hand.
+    needs_angle_read: bool = False
     present: bool = True
     last_publication: str | None = None
     angles_before_polling: Sample | None = None
@@ -124,7 +134,14 @@ class Device:
     control_lock: object = field(default_factory=threading.Lock)
 
 
-def _angle_target(device: Device, session: str, request: dict) -> list[float]:
+def _angles_stopped(device: Device) -> bool:
+    rate = device.connection.get("angles_hz")
+    return type(rate) in (int, float) and rate == 0
+
+
+def _angle_target(
+    device: Device, session: str, request: dict, measured=None
+) -> list[float] | None:
     joints = device.description["joints"]
     if "pose" in request:
         if any(key in request for key in ("index", "value", "values")):
@@ -147,10 +164,24 @@ def _angle_target(device: Device, session: str, request: dict) -> list[float]:
         raise RequestError("目标超出设备声明范围")
     if raw_range["integer_only"] and not float(value).is_integer():
         raise RequestError("该通道需要整数原始值")
-    # Reuse accepted targets during one live lease; unsent UI edits
-    # never enter this vector. A new lease starts from fresh feedback.
-    baseline = device.target if device.owner == session else None
-    target = list(baseline or device.samples["angles"].payload["raw"])
+    # One edit publishes a complete hand. Never zero-fill missing joints or
+    # borrow another browser's command as the starting posture.
+    baseline = measured
+    if baseline is None and device.owner == session:
+        baseline = device.target
+    if baseline is None and _angles_stopped(device) and device.needs_angle_read:
+        if "get_angles" not in device.interfaces.get("services", ()):
+            raise RequestError("旧角度不能用于单轴控制，请先开启角度查询")
+        return None
+    if baseline is None:
+        sample = device.samples.get("angles")
+        baseline = sample.payload.get("raw") if sample else device.initial_angles
+        if baseline is None:
+            hint = "请先开启角度查询"
+            if not pose_unavailable(device.description):
+                hint += "或选择整手预设"
+            raise RequestError(f"尚无完整角度，{hint}")
+    target = _validated_raw(baseline, [joint["raw_angle_range"] for joint in joints])
     target[index] = float(value)
     return target
 
@@ -162,6 +193,9 @@ class StateStore:
         self.lock = threading.RLock()
         self.devices: dict[str, Device] = {}
         self.sessions: dict[str, int] = {}
+        # Older tabs sent the same enabled=true on start and every heartbeat.
+        # Do not reinterpret that heartbeat as a start after device replacement.
+        self._legacy_echo: set[str] = set()
         self.clock = clock
         self.runtime = {"backend": "unknown", "state": "starting", "diagnostics": []}
 
@@ -196,21 +230,30 @@ class StateStore:
     def close_session(self, key: str) -> None:
         with self.lock:
             self.sessions.pop(key, None)
+            self._legacy_echo.discard(key)
             for device in self.devices.values():
                 if device.owner == key:
                     self._release(device)
 
     @staticmethod
     def _release(device: Device) -> None:
+        if device.owner is not None or device.paused:
+            device.needs_angle_read = True
         device.owner = None
         device.lease_until = 0.0
+        device.echo_lease = ""
+        device.echo_start_id = 0
         device.target = None
+
+    def _lease_owner(self, device: Device) -> str | None:
+        return device.owner if self.clock() < device.lease_until else None
 
     def invalidate(self, device: Device, *, preserve_identity: bool = False) -> None:
         """Invalidate browser edits on restart, reconnect, or identity change."""
         info = device.samples.get("device_info") if preserve_identity else None
         device.epoch = secrets.token_hex(12)
         device.samples.clear()
+        device.initial_angles = None
         device.angles_before_polling = None
         device.samples_before_polling.clear()
         if info is not None:
@@ -222,6 +265,7 @@ class StateStore:
         device.generation = None
         device.last_publication = None
         self._release(device)
+        device.needs_angle_read = False
 
     def description(self, name: str, value: dict) -> None:
         with self.lock:
@@ -266,6 +310,26 @@ class StateStore:
             device.samples["device_info"] = Sample(
                 payload, self.clock(), identity_generation=str(current)
             )
+
+    def seed_angles(self, name: str, epoch: str, generation: str, raw: list) -> None:
+        """A one-shot read may seed manual control, never live telemetry."""
+        with self.lock:
+            device = self.devices.get(name)
+            if (
+                device is None
+                or device.epoch != epoch
+                or not device.present
+                or not device.description
+                or not device.description.get("verified")
+                or device.description.get("connection_generation") != generation
+                or device.generation not in (None, generation)
+                or "angles" in device.samples
+                or device.initial_angles is not None
+            ):
+                return
+            ranges = [j["raw_angle_range"] for j in device.description["joints"]]
+            device.initial_angles = _validated_raw(raw, ranges)
+            device.generation = generation
 
     def update(self, name: str, stream: str, payload: dict) -> None:
         """Retain one immutable sample per stream and distinct angle history."""
@@ -375,7 +439,19 @@ class StateStore:
             return math.inf
         return max(0.0, age) + max(0.0, self.clock() - sample.received_at)
 
-    def _ready(self, device: Device, backend_ready: bool | None = None) -> bool:
+    def _command_ready(self, device: Device, backend_ready: bool) -> bool:
+        description = device.description or {}
+        generation = description.get("connection_generation")
+        return bool(
+            device.present
+            and description.get("verified")
+            and description.get("joints")
+            and not device.connection.get("polling_uncertain")
+            and (generation is None or device.generation in (None, str(generation)))
+            and backend_ready
+        )
+
+    def _feedback_ready(self, device: Device) -> bool:
         description = device.description or {}
         sample = device.samples.get("angles")
         policy = next(
@@ -387,10 +463,7 @@ class StateStore:
             maximum_age = FEEDBACK_MAX_AGE_S
         maximum_age = min(maximum_age, FEEDBACK_MAX_AGE_S)
         if (
-            not device.present
-            or device.connection.get("angles_hz") == 0
-            or device.connection.get("polling_uncertain", False)
-            or not description.get("verified")
+            _angles_stopped(device)
             or sample is None
             or sample is device.angles_before_polling
             or self._age(sample) > maximum_age
@@ -402,27 +475,34 @@ class StateStore:
         return bool(
             int(meta.get("sequence", "0")) > 0
             and len(raw) == len(joints) > 0
-            and all(isinstance(v, (float, int)) and math.isfinite(v) for v in raw)
+            and all(type(v) in (float, int) and math.isfinite(v) for v in raw)
             and all(
                 joint["raw_angle_range"]["minimum"]
                 <= value
                 <= joint["raw_angle_range"]["maximum"]
                 for joint, value in zip(joints, raw, strict=True)
             )
-            and (device.client.is_ready() if backend_ready is None else backend_ready)
+        )
+
+    def _manual_ready(self, device: Device, backend_ready: bool) -> bool:
+        return self._command_ready(device, backend_ready) and (
+            _angles_stopped(device) or self._feedback_ready(device)
         )
 
     def _view(
         self,
         device: Device,
-        session: str | None,
         detailed: bool,
-        backend_ready: bool | None = None,
+        backend_ready: bool,
+        readiness_current: bool = True,
     ) -> dict:
-        if device.owner and self.clock() >= device.lease_until:
-            self._release(device)
-        ready = self._ready(device, backend_ready)
-        if not ready and not device.connection.get("angle_echo_test"):
+        command_ready = readiness_current and self._command_ready(device, backend_ready)
+        ready = command_ready and self._feedback_ready(device)
+        if (
+            readiness_current
+            and not command_ready
+            and not device.connection.get("angle_echo_test")
+        ):
             self._release(device)
         streams = {}
         telemetry = (device.description or {}).get("streams", [])
@@ -492,9 +572,11 @@ class StateStore:
             if detailed
             else {},
             "ready": ready,
+            "manual_ready": ready or (command_ready and _angles_stopped(device)),
+            "initial_angles": device.initial_angles
+            if detailed and "angles" not in device.samples
+            else None,
             "paused": device.paused,
-            "busy": device.owner is not None and device.owner != session,
-            "target": device.target if device.owner == session else None,
             "streams": streams,
             "history": list(device.history) if detailed else [],
             "history_overwritten": device.history_overwritten,
@@ -503,12 +585,16 @@ class StateStore:
 
     def snapshot(self, session: str) -> list[dict]:
         """Independent full snapshot, retained for non-WebSocket consumers."""
-        with self.lock:
-            return copy.deepcopy(
-                [self._view(device, session, True) for device in self.devices.values()]
-            )
+        devices, controls, _ = self._capture_publication(None)
+        for view in devices:
+            lease, owner, target = controls[view["id"]]
+            view["busy"] = lease not in (None, session)
+            view["target"] = target if owner == session else None
+        return copy.deepcopy(devices)
 
-    def _capture_publication(self, details: set[str]) -> tuple[list[dict], dict, dict]:
+    def _capture_publication(
+        self, details: set[str] | None
+    ) -> tuple[list[dict], dict, dict]:
         """Capture once per display tick, not once per browser.
 
         Payloads/_internal/description/history/status entries are owned, replaced rather
@@ -518,11 +604,17 @@ class StateStore:
         The public snapshot() still provides an independently mutable deep copy.
         """
         with self.lock:
-            endpoints = [(device, device.epoch) for device in self.devices.values()]
+            endpoints = [
+                (device, device.epoch, self._command_ready(device, True))
+                for device in self.devices.values()
+            ]
         readiness = {}
-        for device, epoch in endpoints:
+        for device, epoch, candidate in endpoints:
             try:
-                readiness[id(device)] = (epoch, bool(device.client.is_ready()))
+                readiness[id(device)] = (
+                    epoch,
+                    candidate and bool(device.client.is_ready()),
+                )
             except RuntimeError:
                 readiness[id(device)] = (epoch, False)
         with self.lock:
@@ -531,15 +623,14 @@ class StateStore:
                 observed_epoch, ready = readiness.get(id(device), (None, False))
                 view = self._view(
                     device,
-                    None,
-                    device.name in details,
-                    ready and observed_epoch == device.epoch,
+                    details is None or device.name in details,
+                    ready,
+                    readiness_current=observed_epoch == device.epoch,
                 )
-                view.pop("busy")
-                view.pop("target")
                 view["connection"] = copy.deepcopy(device.connection)
                 devices.append(view)
                 controls[device.name] = (
+                    self._lease_owner(device),
                     device.owner,
                     list(device.target) if device.target is not None else None,
                 )
@@ -566,9 +657,7 @@ class StateStore:
                 raise RequestError("设备连接或会话已变化")
             if not device.present or not device.connection.get("polling_configurable"):
                 raise RequestError("设备查询设置尚未就绪")
-            if device.owner and self.clock() >= device.lease_until:
-                self._release(device)
-            if device.owner not in (None, session):
+            if self._lease_owner(device) not in (None, session):
                 raise RequestError("另一浏览器正在控制该设备")
             epoch = device.epoch
             try:
@@ -605,8 +694,6 @@ class StateStore:
         with self.lock:
             if self.devices.get(device.name) is not device or device.epoch != epoch:
                 raise RequestError("查询设置期间连接变化，请核对状态；不自动重试")
-            if not partial or "angles_hz" in updates:
-                device.angles_before_polling = device.samples.get("angles")
             connection = {
                 **device.connection,
                 **values,
@@ -615,28 +702,64 @@ class StateStore:
             mark_resumed_samples(device, connection)
             device.connection = connection
             device.epoch = secrets.token_hex(12)
-            self._release(device)
         return {"action": "polling", **values}
 
     def _angle_echo_operation(self, device, session, request):
         enabled = request.get("enabled")
         if type(enabled) is not bool:
             raise RequestError("收发测试开关必须是布尔值")
+        try:
+            ready = enabled and device.client.is_ready()
+        except RuntimeError as error:
+            raise RequestError(str(error)) from error
         with self.lock:
+            if (
+                self.devices.get(device.name) is not device
+                or device.epoch != request.get("epoch")
+                or device.generation != request.get("generation")
+                or session not in self.sessions
+            ):
+                raise RequestError("设备连接或会话已变化")
             if not device.present or not device.connection.get(
                 "angle_echo_configurable"
             ):
                 raise RequestError("驱动尚未就绪或未提供收发测试")
-            if (
-                device.owner not in (None, session)
-                and self.clock() < device.lease_until
-            ):
+            owner = self._lease_owner(device)
+            if owner not in (None, session):
                 raise RequestError("另一浏览器正在控制该设备")
-            if enabled and (device.paused or not self._ready(device)):
+            legacy = "renew" not in request
+            renew = request.get("renew", 0)
+            if type(renew) is not int or renew < 0:
+                raise RequestError("无效的收发测试租约")
+            lease = device.echo_lease if device.owner == session else ""
+            if legacy and session in self._legacy_echo:
+                if not lease:
+                    if not enabled:
+                        self._legacy_echo.discard(session)
+                    raise RequestError("收发测试租约已失效，请重新开启")
+                if enabled:
+                    renew = device.echo_start_id
+            if renew and (
+                not enabled
+                or renew != device.echo_start_id
+                or not lease
+                or owner != session
+                or not device.connection.get("angle_echo_test")
+            ):
+                raise RequestError("收发测试租约已失效，请重新开启")
+            if enabled and not renew and device.connection.get("angle_echo_test"):
+                raise RequestError("请先关闭当前角度收发测试")
+            if enabled and (
+                device.paused
+                or not self._command_ready(device, ready)
+                or not self._feedback_ready(device)
+            ):
                 raise RequestError("请先恢复发送并等待有效实测角度")
             epoch = device.epoch
+            if enabled and not renew:
+                lease = secrets.token_hex(16)
         try:
-            values = device.client.set_angle_echo(enabled)
+            values = device.client.set_angle_echo(None if renew else enabled, lease)
         except (RuntimeError, ValueError) as error:
             raise RequestError(str(error)) from error
         with self.lock:
@@ -644,14 +767,28 @@ class StateStore:
                 self.devices.get(device.name) is not device
                 or device.epoch != epoch
                 or session not in self.sessions
+                or (
+                    renew
+                    and (
+                        lease != device.echo_lease
+                        or not device.connection.get("angle_echo_test")
+                    )
+                )
             ):
                 # No renewal after disconnect; the driver lease stops the test.
                 raise RequestError("设置期间连接或会话变化，测试将在续租超时后停止")
-            device.connection = {**device.connection, **values}
-            self._release(device)
+            if not renew:
+                device.connection = {**device.connection, **values}
+                self._release(device)
             if enabled:
+                if legacy:
+                    self._legacy_echo.add(session)
+                device.echo_start_id = renew or request["request_id"]
+                device.echo_lease = lease
                 device.owner = session
                 device.lease_until = self.clock() + 5.0
+            else:
+                self._legacy_echo.discard(session)
         return {"action": "angle_echo_test", **values}
 
     def _device_operation(self, device, session, request):
@@ -670,9 +807,7 @@ class StateStore:
                 or action not in caps.get("actions", [])
             ):
                 raise RequestError("设备尚未就绪或不支持该操作")
-            if device.owner and self.clock() >= device.lease_until:
-                self._release(device)
-            if device.owner not in (None, session):
+            if self._lease_owner(device) not in (None, session):
                 raise RequestError("另一浏览器正在控制该设备")
             # Never replay an old target after a power-state operation. A disable
             # request pauses even if delivery later fails; resume stays explicit.
@@ -702,6 +837,12 @@ class StateStore:
         topic = request["action"] == "command"
         setter = name.startswith("set_")
         values = None
+        # ROS discovery can block. Revalidate the browser session, controller
+        # and current writer ranges after it returns, just as for angle edits.
+        try:
+            ready = topic and name in RAW_COMMANDS and device.client.is_ready(name)
+        except (RuntimeError, ValueError) as error:
+            raise RequestError(str(error)) from error
         with self.lock:
             epoch = device.epoch
             generation = (device.description or {}).get("connection_generation")
@@ -718,9 +859,7 @@ class StateStore:
                 raise RequestError("设备连接或会话已变化")
             if device.connection.get("angle_echo_test"):
                 raise RequestError("请先关闭当前角度收发测试")
-            if device.owner and self.clock() >= device.lease_until:
-                self._release(device)
-            if device.owner not in (None, session):
+            if self._lease_owner(device) not in (None, session):
                 raise RequestError("另一浏览器正在控制该设备")
             if topic:
                 if name not in RAW_COMMANDS or device.paused:
@@ -735,6 +874,8 @@ class StateStore:
                     name.removeprefix("set_")
                 )
                 values = _validated_raw(request.get("values"), ranges)
+                if topic and not ready:
+                    raise RequestError("命令话题尚未就绪")
             elif "values" in request:
                 raise RequestError("该服务不接收原值")
             if not name.startswith("get_"):
@@ -743,8 +884,6 @@ class StateStore:
                 self._release(device)
         try:
             if topic:
-                if not device.client.is_ready(name):
-                    raise RequestError("命令话题尚未就绪")
                 publication = getattr(device.client, f"set_{name}")(values)
                 result = {
                     "client_id": str(publication.client_id),
@@ -917,9 +1056,7 @@ class StateStore:
                     if device.owner == session:
                         self._release(device)
                     return {"action": action}
-                if device.owner and self.clock() >= device.lease_until:
-                    self._release(device)
-                if device.owner not in (None, session):
+                if self._lease_owner(device) not in (None, session):
                     raise RequestError("另一浏览器正在控制该设备")
                 if action == "resume":
                     device.paused = False
@@ -933,12 +1070,39 @@ class StateStore:
                     and "force_set_angles" not in device.interfaces.get("services", ())
                 ):
                     raise RequestError("当前设备的强制角度服务不可用")
-                if device.paused or not self._ready(device, backend_ready):
+                if device.paused or not self._manual_ready(device, backend_ready):
                     raise RequestError("发送已暂停，或尚无有效的设备角度反馈")
                 if request.get("generation") != device.generation:
                     raise RequestError("设备连接代次已变化")
                 target = _angle_target(device, session, request)
                 epoch = device.epoch
+                device.needs_angle_read = True
+            if target is None:
+                # This is an explicit user edit, one read only. Do not publish
+                # it as a periodic sample or borrow the previous owner's pose.
+                try:
+                    result = device.client.request_service("get_angles")
+                    backend_ready = device.client.is_ready()
+                except (RuntimeError, ValueError) as error:
+                    raise RequestError(str(error)) from error
+                if not result.get("success") or not isinstance(result.get("raw"), list):
+                    raise RequestError("未能刷新整手角度，请先开启角度查询")
+                with self.lock:
+                    if (
+                        self.devices.get(device.name) is not device
+                        or device.epoch != epoch
+                        or session not in self.sessions
+                        or device.generation != request.get("generation")
+                        or self._lease_owner(device) not in (None, session)
+                        or device.paused
+                        or device.connection.get("angle_echo_test")
+                        or not self._manual_ready(device, backend_ready)
+                        or "get_angles" not in device.interfaces.get("services", ())
+                    ):
+                        raise RequestError("角度读取期间设备或控制状态已变化，未发送")
+                    target = _angle_target(device, session, request, result["raw"])
+                    if target is None:
+                        raise RequestError("未能读取完整角度，未发送")
             try:
                 publication = (
                     device.client.force_set_angles(target)
@@ -965,7 +1129,7 @@ class StateStore:
                 device.lease_until = self.clock() + LEASE_S
                 device.target = target
                 device.last_publication = str(publication.user_sequence)
-                if not self._ready(device, backend_ready) or any(
+                if not self._manual_ready(device, backend_ready) or any(
                     str(item["user_sequence"]) == device.last_publication
                     and item["stage"] in (4, 5)
                     for item in device.statuses

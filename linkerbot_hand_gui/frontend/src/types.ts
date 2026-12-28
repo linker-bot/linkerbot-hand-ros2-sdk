@@ -18,7 +18,7 @@ export interface DeviceDescription {
   sensors: SensorLayout[];
 }
 export interface DeviceInfo {
-  protocol_version?: string;
+  product_code?: string; protocol_version?: string;
   serial_number: string; sensor_variant: string; reported_side: string;
   firmware_version?: { text: string }; mechanical_version?: { text: string };
 }
@@ -37,7 +37,7 @@ export interface Payload {
 }
 export interface Stream<T = Payload> { data: T; age_s: number | null; stale: boolean; query_disabled?: boolean }
 export interface Model {
-  available: boolean; reason?: string; urdf_url?: string; revision?: string;
+  available: boolean; asset?: string; reason?: string; urdf_url?: string; revision?: string;
   binding?: { index: number; joint: string; lower: number; upper: number; raw_minimum?: number; raw_maximum?: number }[];
   tactile_links?: Record<string, string>; pose_note?: string; tactile_note?: string;
 }
@@ -52,6 +52,8 @@ export interface Device {
   detail?: boolean; id: string; epoch: string; generation: string | null; ready: boolean; paused: boolean; busy: boolean;
   description: DeviceDescription | null; device_info?: DeviceInfo | null; model: Model;
   target: number[] | null;
+  manual_ready?: boolean;
+  initial_angles?: number[] | null;
   connection: { transport?: Record<string, unknown>; protocol?: string; angles_hz?: number; force_hz?: number; [key: string]: unknown };
   streams: Record<string, Stream> & { angles?: Stream<AngleData> };
   history: { meta: Meta; raw: Reading[] }[]; history_overwritten: number; statuses: CommandStatus[];

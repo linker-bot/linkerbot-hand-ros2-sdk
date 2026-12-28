@@ -11,6 +11,7 @@ from linkerbot_hand_gui.driver_catalog import driver_interfaces
     [
         ("L6", "hop", True),
         ("O6", "hop", True),
+        ("O6B", "hop", False),
         ("O30", "hop", True),
         ("A30", "hop", False),
         ("L6", "legacy", False),

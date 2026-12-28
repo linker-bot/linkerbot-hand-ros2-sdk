@@ -17,7 +17,9 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 
 公共采样消息不再携带 `sequence`、`connection_generation`，删除 `HandTelemetry` 与 `SampleMetadata`；转矩、电压订阅改用 `HandStateTelemetry`，与消息包一并重建。逐通道计数和连接隔离继续在内部维护，仿真时刻 0 仍是合法时间。`HandStallProtectionState` 包含 `header`、`detection_times[]`、`thresholds[]`、`hold_currents[]` 以及各数组对应的 `*_unit` 字符串；时间戳取所包含参数最早的采集时间，不支持的 thresholds 为空。查询服务保留已有的扁平数组与 header。
 
-采集时间直接复制 SDK 的 sec/nanosec，不用发布时间重新推算。启用 use_sim_time 时采集使用节点 ROS 时钟，调度和超时继续使用单调时钟；时钟来源改变或回跳后等待新样本。Web 必须使用与驱动一致的 use_sim_time，跨主机需同步时钟。消费者根据采集时间及通道能力中的 stale_after_s 判定新鲜度，重连后清理旧缓存。
+采集时间直接复制 SDK 的 sec/nanosec。使用内置传输时，配套的 Hand 2.1.0 SDK 会把 C++ 收帧时刻映射到 ROS 时钟。暂停 `/clock` 时采集时间保持不动（包括零时刻），轮询和超时仍按单调时钟运行。切换 `use_sim_time` 或时间回拨时取消角度回写，等待新样本后再发布。驱动保留最近 1,024 次时钟更新；无法确定采集时间的延迟样本标为不可用，不会改用发布时间。
+
+Web 必须使用与驱动一致的 `use_sim_time`，跨主机需同步时钟。消费者根据采集时间及通道能力中的 stale_after_s 判定新鲜度，重连后清理旧缓存。
 
 ## 设备身份与内部布局
 
@@ -26,6 +28,8 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 删除公共 `~/capabilities` 与 `HandCapabilities`。`HandCommandClient` 和 Web 自动使用紧凑的内部设备描述，保留实际控制范围、关节顺序、触觉布局及连接隔离信息。它是配套组件之间的内部接口，仍可在 ROS 图中看到，不作为用户能力目录。业务可使用 `client.model`、`client.joint_names`、`client.is_ready()`；序列号、版本直接读取 `device_info`。旧能力订阅方需要迁移并与消息包一并重建。
 
 默认角度消息没有关节名称、percent、rad 及逐轴有效位。SDK 可显式调用 `get_angles(timeout=..., formats=("percent",))`；返回同一份 raw 及所请求转换。缺少任一必要映射时明确报不支持，不能填零。ROS 业务可复用 SDK 转换函数及型号转换器，Web 仅在展示时转换百分比。`publish_joint_states:=true` 可在 `~/joint_states` 发布 `sensor_msgs/msg/JointState`。当前按约定将原始值直接放入 `position`（这些型号为 0～255），不是弧度；`header.stamp` 与 `~/state/angles.header.stamp` 的角度采样时间一致，`name`、`velocity`、`effort` 均为空。数组沿用型号关节顺序，不能直接交给要求真实物理角度的消费者。
+
+`~/get_angles`（`linkerbot_hand_msgs/srv/GetRawValues`）按 `timeout_s` 单次读取实测角度，成功时返回采样时间、单位和按关节顺序排列的 `raw`。它不修改轮询计划，在 `angles_hz=0` 时也可用。读取设定目标仍使用设备支持的 `~/get_configured_angles`。
 
 ## 触觉与故障
 

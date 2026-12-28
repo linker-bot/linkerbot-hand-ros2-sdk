@@ -58,7 +58,6 @@ def controls(model, protocol=None, *, side="right"):
         ("L20Lite", "index_abd", 254, 201),
         ("L20", "thumb_rotation", 255, 255),
         ("L20", "thumb_tip", 255, 110),
-        ("O20", "pinky_abd", -11, 0),
         ("L30", "pinky_abd", -58, -8),
     ],
 )
@@ -125,6 +124,46 @@ def test_l20_can_and_modbus_send_identical_raw_poses():
         send_modbus(request_id, pose=pose)
         assert modbus.target == can.target
         assert modbus.target[:2] == [255, 128]
+
+
+def test_l30_z_rejects_jingyi_poses_and_uses_its_own_thumb_limits():
+    from linkerbot_hand import ProtocolKind
+
+    if not hasattr(ProtocolKind, "L30_Z"):
+        pytest.skip("L30-Z SDK required")
+    device, client, send = controls("L30", "l30_z")
+    assert device.description["pose_unavailable"] == "缺少 L30-Z 预设"
+    for request_id, pose in enumerate(("open", "fist"), 1):
+        with pytest.raises(RequestError, match="缺少 L30-Z 预设"):
+            send(request_id, pose=pose)
+    client.set_angles.assert_not_called()
+    send(3, index=1, value=1500)
+    client.set_angles.assert_called_once_with([0, 1500] + [0] * 15)
+    with pytest.raises(RequestError, match="设备声明范围"):
+        send(4, index=1, value=1501)
+    assert client.set_angles.call_count == 1
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_o6b_uses_dashboard_gestures_without_changing_product(side):
+    from linkerbot_hand import SUPPORTED_MODELS
+
+    if "O6B" not in SUPPORTED_MODELS:
+        pytest.skip("O6B SDK required")
+    device, client, send = controls("O6B", side=side)
+    assert device.description["model"] == "O6B"
+    assert device.description["protocol"] == "hop"
+    assert not device.description["pose_unavailable"]
+    send(1, pose="open")
+    send(2, pose="fist")
+    assert client.set_angles.call_args_list == [
+        call([255] * 6),
+        call([75, 195, 26, 28, 25, 25]),
+    ]
+    device.description["joints"][0]["name"] = "unknown"
+    with pytest.raises(RequestError, match="不匹配"):
+        send(3, pose="open")
+    assert client.set_angles.call_count == 2
 
 
 def test_a30_has_no_pose_but_still_allows_slider_edits():

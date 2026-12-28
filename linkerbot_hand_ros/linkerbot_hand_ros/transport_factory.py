@@ -6,7 +6,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from linkerbot_hand import HandDevice, HandSide, TransportKind, ValidationError
+from linkerbot_hand import (
+    HandDevice,
+    HandSide,
+    ProtocolKind,
+    TransportKind,
+    ValidationError,
+)
 from linkerbot_hand.capabilities.types import DeviceCapabilities
 from linkerbot_transport.can import CANTransport
 from linkerbot_transport.canfd import (
@@ -133,7 +139,8 @@ def create_hand_device(
     )
     options: dict[str, Any] = {
         "model": capabilities.model,
-        "protocol": capabilities.protocol,
+        # The offline L30 profile is Jingyi for compatibility, not a binding.
+        "protocol": None if configuration.auto_detect_l30 else capabilities.protocol,
         "transport": transport,
         "config": configuration.device_config,
         "clock": clock,
@@ -227,8 +234,7 @@ def _create_vendor_canfd(
 ) -> object:
     classic_hop = (
         capabilities.transport.kind is TransportKind.CAN
-        and capabilities.protocol.value == "hop"
-        and capabilities.model in ("L6", "O6", "O30", "A30")
+        and capabilities.protocol is ProtocolKind.HOP
     )
     if capabilities.transport.kind is not TransportKind.CAN_FD and not classic_hop:
         raise ValidationError(

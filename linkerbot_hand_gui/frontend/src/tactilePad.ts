@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { heatRgb, regionCells } from './data';
+import { heatRgb, regionCells, regionPeak } from './data';
 import type { Region } from './types';
 
 // Visual bounds are measured in the distal link frame, including GLTF node transforms.
@@ -95,4 +95,17 @@ export function paintPad(pad: NonNullable<ReturnType<typeof createPad>>, region:
   texture.needsUpdate = true;
   pad.enabled.value = true;
   return true;
+}
+
+// A single force reading represents the whole tip, even on a link with a
+// projection shader. Never expand it into an invented pressure distribution.
+export function paintRegion(pad: ReturnType<typeof createPad>, materials: Set<THREE.Material> | undefined,
+  region: Region, min: number, max: number) {
+  if (pad && region.values.length > 1 && paintPad(pad, region, min, max)) return;
+  if (pad) pad.enabled.value = false;
+  if (!materials) return;
+  const tint = heatRgb(regionPeak(region), min, max);
+  for (const material of materials) {
+    if ('color' in material && material.color instanceof THREE.Color) material.color.setHex(tint);
+  }
 }

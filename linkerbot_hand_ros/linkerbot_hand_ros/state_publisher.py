@@ -71,10 +71,10 @@ class SnapshotPublisher:
         self._force_field_publishers = {}
         self._published: dict[str, object] = {}
         self._generation = 0
+        self._generation_base = 0
         self._published_generation = -1
-        self._session = None
         self._clock_floors = {}
-        self._fault_session = (
+        self._session = self._fault_session = (
             None,
             getattr(getattr(node, "_collection_clock", None), "revision", 0),
         )
@@ -192,7 +192,7 @@ class SnapshotPublisher:
             self._sync_force_publishers(capabilities)
             self._capabilities_publisher.publish(
                 device_description_to_message(
-                    capabilities, connection_generation=self._generation
+                    capabilities, connection_generation=self.connection_generation
                 )
             )
             self._published_capabilities = capabilities
@@ -236,7 +236,7 @@ class SnapshotPublisher:
                 return 0
             session = (snapshot.connection_generation, clock_revision)
             if session != self._session:
-                if self._session is not None and clock_revision != self._session[1]:
+                if clock_revision != self._session[1]:
                     # Reject all cached values observed across a clock-domain change.
                     self._clock_floors = {
                         "angles": snapshot.angles.meta.sequence
@@ -266,17 +266,14 @@ class SnapshotPublisher:
                         else sample.meta.sequence
                         for name in _STALL_ATTRIBUTES
                     )
-                elif (
-                    self._session is None
-                    or snapshot.connection_generation != self._session[0]
-                ):
+                elif snapshot.connection_generation != self._session[0]:
                     self._clock_floors.clear()
                 self._session = session
                 self._generation = snapshot.connection_generation
                 self._published.clear()
             if capabilities is not None:
                 self.publish_description_if_changed(capabilities)
-            generation = self._generation
+            generation = self.connection_generation
             publications = 0
             angles = snapshot.angles
             if angles is not None and not (
@@ -417,7 +414,25 @@ class SnapshotPublisher:
 
     @property
     def connection_generation(self) -> int:
-        return self._generation
+        return self._generation_base + self._generation
+
+    @property
+    def generation_base(self) -> int:
+        return self._generation_base
+
+    def new_connection(self) -> None:
+        """Rebase SDK generations only after all old callbacks have drained."""
+        with self._lock:
+            self._generation_base = self.connection_generation
+            self._generation = 0
+            self._published_generation = -1
+            self._published.clear()
+            self._clock_floors.clear()
+            self._session = self._fault_session = (
+                None,
+                getattr(getattr(self._node, "_collection_clock", None), "revision", 0),
+            )
+            self._fault_clock_floor = 0
 
     def reset(self) -> None:
         """Force the current cache to be emitted after the next activation."""

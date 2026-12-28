@@ -72,18 +72,39 @@ class DriverInterfaces:
 
         self._create()
 
-    def activate(self, capabilities: DeviceCapabilities) -> None:
+    def bind_l30(self, configuration: DriverConfiguration) -> None:
+        """Bind services and diagnostics only after a manual L30 identifies itself."""
+
+        self._require_management().create(configuration.declared_capabilities)
+        self._configuration = configuration
+
+    def suspend_for_can_change(self) -> None:
+        """Drain all readers before changing the underlying SDK connection."""
+        self._gate.close(self._configuration.device_config.shutdown_timeout_s)
+        self.deactivate()
+
+    def activate(self, capabilities: DeviceCapabilities, *, configuration=None) -> None:
         """Enable admin work, command subscriptions, and cached publication."""
 
+        if configuration is not None:
+            self._configuration = configuration
         self._require_management().activate()
         self._require_commands().activate(capabilities)
         self._require_snapshot().reset()
         self._last_snapshot = None
-        self._require_snapshot().publish_description(capabilities)
+        device = self._device()
+        generation = device.get_snapshot().connection_generation
+        current = self._profile_for_generation(device, generation)
+        if current is not None:
+            self._require_snapshot().publish_description(
+                current, connection_generation=generation
+            )
         self.apply_rates(self._configuration)
         self.publish_cached_state()
         self._state_worker.start(self._configuration.publish_rate_hz)
         self._status_worker.start(_COMMAND_STATUS_RATE_HZ)
+        if not self._gate.open:
+            self._gate.reopen()
 
     def deactivate(self) -> None:
         """Disable active entities and stop the bounded admin worker."""
@@ -263,8 +284,28 @@ class DriverInterfaces:
                     health=health,
                     verbose=verbose,
                     driver_metrics=self._metrics.snapshot(),
+                    generation_base=self._require_snapshot().generation_base,
                 )
                 echo = getattr(self._node, "_angle_echo", None)
+                if self._configuration.model == "A30":
+                    reported = device._get_profile().identity.reported_side
+                    status.values.extend(
+                        [
+                            KeyValue(
+                                key="configured_side", value=self._configuration.side
+                            ),
+                            KeyValue(
+                                key="side_source",
+                                value="device"
+                                if reported
+                                else (
+                                    "default_unverified"
+                                    if self._node._side_defaulted
+                                    else "explicit"
+                                ),
+                            ),
+                        ]
+                    )
                 if echo is not None:
                     status.values.extend(
                         KeyValue(key=k, value=v) for k, v in echo.status().items()
@@ -406,7 +447,8 @@ class DriverInterfaces:
             worker_capacity=(self._configuration.device_config.discrete_queue_capacity),
             gate=self._gate,
         )
-        self.management.create()
+        if not self._configuration.auto_detect_l30:
+            self.management.create()
         self.diagnostic_publisher = self._node.create_publisher(
             DiagnosticArray,
             "/diagnostics",

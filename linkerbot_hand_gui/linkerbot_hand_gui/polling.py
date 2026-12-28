@@ -134,9 +134,10 @@ def mark_resumed_samples(device, rates):
     """A resumed stream's cached sample is still historical until replaced."""
     description = device.description or {}
     for name, sample in device.samples.items():
-        if query_disabled(name, device.connection, description) and not query_disabled(
-            name, rates, description
-        ):
+        if (
+            query_disabled(name, device.connection, description)
+            or (name == "angles" and device.connection.get("polling_uncertain"))
+        ) and not query_disabled(name, rates, description):
             if name == "angles":
                 device.angles_before_polling = sample
             else:

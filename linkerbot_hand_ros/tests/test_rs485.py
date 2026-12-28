@@ -315,12 +315,13 @@ def test_configure_has_no_io_and_real_rtu_node_uses_existing_ros_contract(model)
         assert len(force.fn.raw) == 5
         description = device_description_to_message(device._get_profile())
         assert description.transport == "rs485" and description.protocol == "modbus_rtu"
-        assert [(s.rows, s.columns) for s in description.sensors] == [
-            (m.rows, m.columns) for m in force.tactile
+        shapes = [
+            (len(s.layout), len(s.layout[0])) for s in device.get_sensor_info().values()
         ]
+        assert [(s.rows, s.columns) for s in description.sensors] == shapes
         node._interfaces.publish_cached_state()
         publisher = node._interfaces.snapshot
-        geometry = (force.tactile[0].rows, force.tactile[0].columns)
+        geometry = shapes[0]
         assert publisher._force_shapes["fn"] == geometry
         message = force_field_to_message(
             force.fn, layout=publisher._force_layouts["fn"]

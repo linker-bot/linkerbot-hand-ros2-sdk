@@ -88,6 +88,7 @@ class MultiHandContainerNode(Node):
             "discovery_config_json": "{}",
             "driver_parameters_json": "{}",
             "discovery_namespace": "/",
+            "discovery_side": "",
             "discovery_output": "",
             "deployment_config": "",
             "autostart_override": "",
@@ -267,6 +268,7 @@ def prepare_discovery_startup(
     selected = select_hands(
         config,
         single_namespace=read("discovery_namespace") if mode == "single" else None,
+        single_side=(read("discovery_side") or None) if mode == "single" else None,
         deployment=deployment,
         parameters=json_mapping(read("driver_parameters_json")),
         namespace_prefix=container.get_namespace() if mode == "multi" else "",
@@ -319,6 +321,9 @@ def create_discovered_nodes(
                 "__node:=linkerbot_hand",
             ],
             discovery_candidate=hand.candidate,
+            discovery_side=(
+                hand.binding.match["side"] if hand.candidate.side is None else None
+            ),
             parameter_overrides=[
                 Parameter(name, value=value)
                 for name, value in hand.binding.parameters.items()

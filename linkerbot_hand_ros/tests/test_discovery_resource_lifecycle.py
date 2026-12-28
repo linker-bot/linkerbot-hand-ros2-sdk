@@ -2,9 +2,13 @@
 
 import ctypes
 import json
+import os
 import queue
+import shutil
+import sys
 import threading
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -91,11 +95,45 @@ class MemoryLibrary:
         ctypes.memmove(ctypes.addressof(frame), data, len(data))
         return 1
 
+    def counts(self, key):
+        return len(
+            {
+                "scan": self.CAN_ScanDevice,
+                "open": self.CAN_OpenDevice,
+                "close": self.CAN_CloseDevice,
+            }[key].calls
+        )
+
+    def fail_close(self, result):
+        self.CAN_CloseDevice.result = result
+
+    def assert_idle(self):
+        assert native._open_channel_counts.get(native._library_key(self), 0) == 0
+
+
+class NativeFixture:
+    """Use Transport C++'s vendor API fixture through the installed native SDK."""
+
+    def __init__(self, source, destination):
+        shutil.copyfile(source, destination)
+        self._name = str(destination)
+        self._fixture = ctypes.CDLL(self._name)
+
+    def counts(self, key):
+        return self._fixture.Test_Get({"scan": 0, "open": 1, "close": 2}[key])
+
+    def fail_close(self, result):
+        assert self._fixture.Test_Set(8, result) == 0
+
+    def assert_idle(self):
+        assert self._fixture.Test_Get(6) == self._fixture.Test_Get(7)
+
 
 class FDProtocolPeer(RawReadPeer):
     """Reuse baseline/identity payloads with real CAN FD transport messages."""
 
-    route_keys = (CANRouteKey(0x123, True),)
+    endpoint_id = CANRouteKey(0x123, True)
+    route_keys = (endpoint_id,)
 
     def __init__(self):
         super().__init__()
@@ -125,14 +163,27 @@ class FDProtocolPeer(RawReadPeer):
         )
 
 
-@pytest.fixture(params=["Linux", "Windows"])
+_LEGACY_TRANSPORT = hasattr(native, "_load_library")
+
+
+@pytest.fixture(params=["Linux", "Windows"] if _LEGACY_TRANSPORT else [sys.platform])
 def rig(request, monkeypatch, tmp_path):
     windows = request.param == "Windows"
-    lib = MemoryLibrary(
-        tmp_path / ("HCanbus.dll" if windows else "libcanbus.so"), windows
-    )
-    monkeypatch.setattr(native.platform, "system", lambda: request.param)
-    monkeypatch.setattr(native, "_load_library", lambda path: lib)
+    if _LEGACY_TRANSPORT:
+        lib = MemoryLibrary(
+            tmp_path / ("HCanbus.dll" if windows else "libcanbus.so"), windows
+        )
+        monkeypatch.setattr(native.platform, "system", lambda: request.param)
+        monkeypatch.setattr(native, "_load_library", lambda path: lib)
+        devices = (0, 1)
+        linux_channels = None if windows else {0: (0,), 1: (0,)}
+    else:
+        fixture = os.environ.get("LINKERBOT_MINICANFD_TEST_FIXTURE")
+        if request.param != "linux" or not fixture:
+            pytest.skip("set LINKERBOT_MINICANFD_TEST_FIXTURE to the Linux C++ fixture")
+        lib = NativeFixture(Path(fixture), tmp_path / "libvendor-fixture.so")
+        devices = (0, 5)
+        linux_channels = {index: (0,) if index in devices else () for index in range(6)}
     original_factory = _device_core._default_runtime_factory
 
     def runtime_factory(**options):
@@ -146,14 +197,18 @@ def rig(request, monkeypatch, tmp_path):
     descriptors = []
 
     def node(index=0, fingerprint="raw-read-test"):
+        device_index = devices[index]
+
         def factory():
-            descriptor = CANFDTransport(device_index=index, library_path=lib._name)
+            descriptor = CANFDTransport(
+                device_index=device_index, library_path=lib._name
+            )
             descriptors.append(descriptor)
             return descriptor
 
         descriptor = factory()
         candidate = _candidate(
-            "L30", HandSide.LEFT, f"minicanfd:{index}:0", provider="minicanfd"
+            "L30", HandSide.LEFT, f"minicanfd:{device_index}:0", provider="minicanfd"
         )
         candidate = replace(
             candidate,
@@ -181,7 +236,7 @@ def rig(request, monkeypatch, tmp_path):
         channels=("minicanfd:0:0",),
         minicanfd=MiniCANFDDiscoveryConfig(
             library_path=lib._name,
-            linux_channels=None if windows else {0: (0,), 1: (0,)},
+            linux_channels=linux_channels,
         ),
     )
     try:
@@ -189,7 +244,7 @@ def rig(request, monkeypatch, tmp_path):
             lib=lib, node=node, config=config, path=tmp_path, nodes=nodes
         )
     finally:
-        lib.CAN_CloseDevice.result = 0
+        lib.fail_close(0)
         for item in reversed(nodes):
             item.destroy_node()
         # Repair only this fixture's mock idle pool entries after a failed
@@ -205,28 +260,28 @@ def rig(request, monkeypatch, tmp_path):
         assert not any(
             thread.is_alive() for thread in set(threading.enumerate()) - before_threads
         )
-        assert native._open_channel_counts.get(native._library_key(lib), 0) == 0
+        lib.assert_idle()
 
 
 def assert_busy(rig):
-    scans = len(rig.lib.CAN_ScanDevice.calls)
+    scans = rig.lib.counts("scan")
     result = MiniCANFDDiscoverySource().enumerate_channels(rig.config)
     assert not result.channels
     assert any(failure.code == "busy" for failure in result.failures)
-    assert len(rig.lib.CAN_ScanDevice.calls) == scans
+    assert rig.lib.counts("scan") == scans
 
 
 def test_active_and_inactive_hand_block_discovery_until_cleanup(rig):
     node = rig.node()
     assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
-    assert not rig.lib.CAN_OpenDevice.calls
+    assert not rig.lib.counts("open")
     assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
     assert node._device.get_health().connected
     assert_busy(rig)
 
     assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
     assert not node._interfaces.commands._subscriptions
-    assert not rig.lib.CAN_CloseDevice.calls
+    assert not rig.lib.counts("close")
     assert node._device.get_health().connected
     assert_busy(rig)
 
@@ -259,13 +314,13 @@ def test_pending_close_remains_busy_and_destroy_retries_the_same_device(rig):
     assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
     device = node._device
     assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
-    rig.lib.CAN_CloseDevice.result = 1
+    rig.lib.fail_close(1)
     assert node.trigger_cleanup() == TransitionCallbackReturn.ERROR
     assert node._device is device and not node._active
     assert_busy(rig)
-    rig.lib.CAN_CloseDevice.result = 0
+    rig.lib.fail_close(0)
     node.destroy_node()
-    assert native._open_channel_counts.get(native._library_key(rig.lib), 0) == 0
+    rig.lib.assert_idle()
     assert MiniCANFDDiscoverySource().enumerate_channels(rig.config).channels
 
 
@@ -274,16 +329,16 @@ def test_destroy_failure_is_reported_and_retains_device_for_cleanup_retry(rig):
     assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
     assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
     device = node._device
-    rig.lib.CAN_CloseDevice.result = 1
+    rig.lib.fail_close(1)
     errors = destroy_hand_nodes((node,))
     assert errors and "/i06/hand0/linkerbot_hand" in errors[0]
     assert node._device is device and not node._driver_destroyed
     assert not node._active
     assert_busy(rig)
-    rig.lib.CAN_CloseDevice.result = 0
+    rig.lib.fail_close(0)
     assert destroy_hand_nodes((node,)) == ()
     assert node._driver_destroyed and node._device is None
-    assert native._open_channel_counts.get(native._library_key(rig.lib), 0) == 0
+    rig.lib.assert_idle()
 
 
 def test_second_hand_identity_failure_rolls_back_all_real_leases(rig):
@@ -294,7 +349,7 @@ def test_second_hand_identity_failure_rolls_back_all_real_leases(rig):
         group.start()
     assert not first._active and not second._active
     assert first._device is None and second._device is None
-    assert native._open_channel_counts.get(native._library_key(rig.lib), 0) == 0
+    rig.lib.assert_idle()
     assert group.stop() == ()
 
 
@@ -308,5 +363,5 @@ def test_repeated_discovered_configure_activation_cleanup_releases_each_runtime(
         assert_busy(rig)
         assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
         assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
-        assert native._open_channel_counts.get(native._library_key(rig.lib), 0) == 0
+        rig.lib.assert_idle()
     assert len({id(device) for device in devices}) == 3

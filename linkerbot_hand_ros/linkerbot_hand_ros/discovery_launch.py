@@ -16,8 +16,8 @@ from launch_ros.actions import LifecycleNode, Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.ros_adapters import get_ros_node
 from launch_ros.utilities import make_namespace_absolute, prefix_namespace
-from lifecycle_msgs.msg import Transition
-from lifecycle_msgs.srv import ChangeState
+from lifecycle_msgs.msg import State, Transition
+from lifecycle_msgs.srv import ChangeState, GetState
 from linkerbot_hand import ValidationError
 
 from .discovery_config import (
@@ -32,6 +32,7 @@ from .driver_config import IDENTITY_PARAMETERS
 
 _AUTOSTART_TIMEOUT_S = 30.0
 _AUTOSTART_POLL_S = 0.02
+_STATE_RETRY_S = 1.0
 
 
 def _value(context, name: str, default: str = "") -> str:
@@ -59,7 +60,7 @@ def _discovery_exit(event, context):
 
 
 async def _autostart_once(context, *, driver):
-    """Configure once, activating only after its explicit successful response."""
+    """Probe the driver, then configure and activate once with explicit acknowledgements."""
 
     logger = get_logger("linkerbot_hand_ros.autostart")
     loop = context.asyncio_loop
@@ -82,13 +83,58 @@ async def _autostart_once(context, *, driver):
                 return
             await asyncio.sleep(min(_AUTOSTART_POLL_S, remaining))
 
+    async def wait_for_reply(request, retry_at=None):
+        await wait_until(
+            lambda: (
+                request.done()
+                or request.cancelled()
+                or (retry_at is not None and loop.time() >= retry_at)
+            )
+        )
+
+    def discard(owner, request):
+        try:
+            owner.remove_pending_request(request)
+        finally:
+            request.cancel()
+
+    async def initial_state():
+        # Discovery can report a service ready before DDS can deliver its first
+        # reply. Establish a read-only round trip with both clients present.
+        probe = node.create_client(GetState, f"{driver.node_name}/get_state")
+        try:
+            while True:
+                await wait_until(
+                    lambda: client.service_is_ready() and probe.service_is_ready()
+                )
+                query = probe.call_async(GetState.Request())
+                try:
+                    await wait_for_reply(query, loop.time() + _STATE_RETRY_S)
+                    if query.cancelled():
+                        raise asyncio.CancelledError
+                    if query.done():
+                        probe.remove_pending_request(query)
+                        return query.result().current_state.id
+                finally:
+                    if not query.done():
+                        discard(probe, query)
+        finally:
+            node.destroy_client(probe)
+
     try:
         if context.is_shutdown:
             return
         node = get_ros_node(context)
         await wait_until(lambda: True)
         client = node.create_client(ChangeState, f"{driver.node_name}/change_state")
-        await wait_until(client.service_is_ready)
+        phase = "initial state query"
+        state = await initial_state()
+        if state != State.PRIMARY_STATE_UNCONFIGURED:
+            logger.error(
+                f"{driver.node_name}: expected unconfigured, got state {state}; "
+                "no automatic transition will be sent"
+            )
+            return
         for phase, identifier in (
             ("configure", Transition.TRANSITION_CONFIGURE),
             ("activate", Transition.TRANSITION_ACTIVATE),
@@ -98,9 +144,7 @@ async def _autostart_once(context, *, driver):
             pending = client.call_async(
                 ChangeState.Request(transition=Transition(id=identifier))
             )
-            await wait_until(
-                lambda request=pending: request.done() or request.cancelled()
-            )
+            await wait_for_reply(pending)
             if pending.cancelled():
                 logger.warning(
                     f"{driver.node_name}: initial {phase} request was cancelled; "
@@ -140,10 +184,7 @@ async def _autostart_once(context, *, driver):
     finally:
         if pending is not None:
             try:
-                try:
-                    client.remove_pending_request(pending)
-                finally:
-                    pending.cancel()
+                discard(client, pending)
             except Exception as error:  # noqa: BLE001 - cleanup must still destroy the client
                 logger.warning(
                     f"{driver.node_name}: could not discard autostart request: {error}"
@@ -163,12 +204,19 @@ def check_hand_mode(context):
     discover = _boolean(_value(context, "discover", "false"), "discover")
     if discover:
         conflicts = IDENTITY_PARAMETERS & context.launch_configurations.keys()
+        if _value(context, "side") in {"left", "right"}:
+            conflicts.discard("side")
         if conflicts:
             raise ValueError(
                 f"discover cannot use explicit manual parameters {sorted(conflicts)}; use channels or discovery_config"
             )
+        # Never let manual launch's default "left" resolve incomplete identities.
+        context.launch_configurations.setdefault("side", "")
     elif _value(context, "channels") or _value(context, "discovery_config"):
         raise ValueError("channels/discovery_config require discover:=true")
+    elif _value(context, "model").strip().lower() in ("l30", "a30"):
+        # Preserve omission: L30 reports its side, A30 may not report it.
+        context.launch_configurations.setdefault("side", "")
     return []
 
 
@@ -245,6 +293,7 @@ def build_hand_launch(context, *, arguments):
                 _typed_strings(
                     {
                         "discovery_mode": "single",
+                        "discovery_side": _value(context, "side"),
                         "discovery_config_json": json.dumps(_settings(context)),
                         "driver_parameters_json": json.dumps(runtime),
                         "discovery_namespace": make_namespace_absolute(

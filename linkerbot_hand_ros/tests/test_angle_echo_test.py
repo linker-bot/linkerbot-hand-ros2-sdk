@@ -120,6 +120,45 @@ def test_echo_uses_latest_pose_and_preserves_polling():
     assert worker.status()["angle_echo_test.running"] == "false"
 
 
+def test_echo_preserves_cancellation_during_initial_pose(monkeypatch):
+    worker = AngleEchoTest()
+    device = Device()
+    snapshot = device.get_snapshot
+
+    def read():
+        worker.cancel()
+        return snapshot()
+
+    monkeypatch.setattr(device, "get_snapshot", read)
+    with pytest.raises(RuntimeError, match="取消"):
+        worker.start(device, configuration())
+    assert not worker.enabled and not device.sent
+
+
+@pytest.mark.parametrize("cause", ["cancel", "lease", "reconnect"])
+def test_echo_rechecks_admission_when_pose_read_completes(monkeypatch, cause):
+    device = Device()
+    worker = AngleEchoTest()
+    worker._deadline = time.monotonic() + worker.LEASE_S
+    pose = worker._pose
+
+    def read(*args, **kwargs):
+        result = pose(*args, **kwargs)
+        if cause == "cancel":
+            worker.cancel()
+        elif cause == "lease":
+            worker._deadline = time.monotonic() - 1
+        else:
+            device.generation += 1
+        return result
+
+    monkeypatch.setattr(worker, "_pose", read)
+    worker._run(device, configuration(), device.generation)
+    assert not device.sent
+    if cause != "cancel":
+        assert worker.status()["angle_echo_test.error"]
+
+
 @pytest.mark.parametrize("angles_hz", [100, 1000])
 def test_echo_producer_period_follows_angles_hz(monkeypatch, angles_hz):
     device = Device()

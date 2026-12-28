@@ -11,7 +11,7 @@
 ## 快速启动
 
 Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy。使用对应的系统 Python，各发行版使用独立工作空间。
-只需克隆本仓库。用 pip 安装 `linkerbot-hand` 时，会自动安装 Transport 和 CAN、CAN FD、RS485 的 Python 依赖。
+构建前[从 PyPI 或本地 wheel](linkerbot_hand_ros/docs/zh/quick_start.md#原生-sdk-安装包) 安装 `linkerbot-hand==2.1.0` 和 `linkerbot-transport[all]==2.1.0`。
 
 1. 按[快速入门](linkerbot_hand_ros/docs/zh/quick_start.md)安装并构建。
 2. [准备通信接口](linkerbot_hand_ros/docs/zh/connection.md)，启动唯一一只手：
@@ -33,9 +33,11 @@ Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy。使用对应的�
 
 运行 `ros2 launch linkerbot_hand_gui hand_gui.launch.py` 打开[Web 上位机](linkerbot_hand_ros/docs/zh/gui.md)。
 
-更新消息定义后重新构建，并在驱动端和 GUI 端加载同一套工作空间。Humble 的 Web GUI 通过 `state/tactile_sensors` 获取聚合触觉数据，Jazzy 还可订阅通过消息类型哈希校验的独立力字段话题。
+驱动、Web 和业务节点使用同一套消息定义。Humble 和 Jazzy 均从 `~/state/force_<字段>` 获取触觉，布局由设备描述提供。可选的 `~/joint_states.position` 是 SDK 原始值，不能直接当作机械臂的弧度。臂手实机联合采集时保持 Hand 的 `use_sim_time=false`，并在新版 Arm ROS 2 配置 `feedback_stamp_clock: system`。
 
-A30 预览版支持需要配套 SDK，详见 [A30 说明](linkerbot_hand_ros/docs/zh/a30.md)。
+单手发现时，如果唯一的 HOP 候选只缺侧别，请显式指定 `side:=right` 或 `side:=left`。[A30](linkerbot_hand_ros/docs/zh/a30.md) 手动连接时省略侧别仍默认左手，诊断标为未核实。请求 ID 不能证明左右手。
+
+驱动与 Web 请配套更新。在 ROS 中关闭角度回写后，旧页面的续租不会重新启动回写。关闭角度轮询后，控制权转移后的首次单轴编辑需要重新读取整手位置，详见 [Web 控制](linkerbot_hand_ros/docs/zh/gui.md)。
 
 项目专属的验证命令见[开发检查](DEVELOPMENT.md)。
 

@@ -147,7 +147,7 @@ def test_socketcan_fd_uses_model_declared_bitrates():
 
     create_transport(
         SocketCANConfiguration("can0"),
-        _capabilities("O20"),
+        _capabilities("L30"),
         factories=TransportFactories(classic, socketcan_fd, ConstructorSpy()),
     )
 
@@ -243,8 +243,7 @@ def test_unconstrained_profile_falls_back_to_the_recommended_rate():
     assert socketcan_fd.calls[0][1]["data_bitrate"] == 5_000_000
 
 
-@pytest.mark.parametrize("model", ("O20", "L30"))
-def test_declared_data_bitrate_is_still_strict_and_ignores_the_link(model):
+def test_declared_data_bitrate_is_still_strict_and_ignores_the_link():
     # A profile that does declare a data bitrate keeps the strict contract: the
     # declared value wins and the link is never inspected.
     socketcan_fd = ConstructorSpy(result=NoIOTransport())
@@ -252,7 +251,7 @@ def test_declared_data_bitrate_is_still_strict_and_ignores_the_link(model):
 
     create_transport(
         SocketCANConfiguration("can0"),
-        _capabilities(model),
+        _capabilities("L30"),
         factories=TransportFactories(
             ConstructorSpy(), socketcan_fd, ConstructorSpy(), link
         ),
@@ -299,10 +298,10 @@ def test_fixed_nominal_bitrate_rejects_conflicts_before_constructing_transport(
 
 
 def test_transport_factory_rejects_bitrate_and_backend_conflicts():
-    with pytest.raises(ValidationError, match="conflicts with O20 capability"):
+    with pytest.raises(ValidationError, match="conflicts with L30 capability"):
         create_transport(
             SocketCANConfiguration("can0", data_bitrate=1_000_000),
-            _capabilities("O20"),
+            _capabilities("L30"),
             factories=TransportFactories(
                 ConstructorSpy(), ConstructorSpy(), ConstructorSpy()
             ),
@@ -367,11 +366,13 @@ def test_hand_device_construction_performs_zero_transport_io():
     assert no_io_transport.io_calls == 0
 
 
-def test_l30_device_factory_does_not_receive_a_fake_side():
+@pytest.mark.parametrize("protocol", ["", "legacy"])
+def test_l30_device_factory_preserves_automatic_or_explicit_binding(protocol):
     configuration = read_driver_configuration(
         _driver_parameters(
             model="l30",
             side="",
+            protocol=protocol,
             transport_json=(
                 '{"backend":"vendor_canfd","device_index":0,"channel_index":0}'
             ),
@@ -390,6 +391,9 @@ def test_l30_device_factory_does_not_receive_a_fake_side():
     assert result is device.result
     _args, kwargs = device.calls[0]
     assert kwargs["model"] == "L30"
+    assert kwargs["protocol"] == (
+        configuration.declared_capabilities.protocol if protocol else None
+    )
     assert "side" not in kwargs
 
 

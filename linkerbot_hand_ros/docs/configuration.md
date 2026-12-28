@@ -8,8 +8,11 @@
 - cleanup/shutdown/error attempts bounded worker/device shutdown; failed cleanup retains resources for retry and reports errors.
 
 Launch defaults to `autostart:=true`. Manual single-hand launch (`discover:=false`)
-automatically configures and activates only at startup. After an initial failure or
-cleanup, a subsequent configure stays inactive until an explicit activate.
+first checks that the ROS lifecycle state is unconfigured. Only this read may be
+retried within the 30-second startup budget. Configure and activate are each sent
+at most once. Without an explicit successful configure reply, launch never activates
+the device, even if the state is now inactive. After a startup failure or cleanup,
+a later configure leaves the driver inactive until you explicitly activate it.
 For external management:
 
 ```bash
@@ -31,11 +34,11 @@ Changes after configure require deactivate/cleanup first.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `model` | `l6` | Case-insensitive SDK model; `l20-lite` also accepted |
-| `side` | `left` | `left/right`; empty for L30 |
-| `protocol` | empty | SDK model default; explicit `legacy` or `hop` |
+| `model` | `l6` | Case-insensitive [SDK model](models.md); `l20-lite` also accepted |
+| `side` | `left` in manual mode (empty for L30) | `left/right`; discovery has no default, see [A30](a30.md) |
+| `protocol` | empty | SDK model default; [L30](l30.md) detects automatically when empty, explicit `legacy` selects Jingyi |
 | `hop_transport` | empty | Manual HOP defaults to `can_fd`; explicit `can` or `can_fd`; discovery follows its recipe |
-| `hop_request_id` | -1 | SDK default endpoint; otherwise standard request ID 0..0x3FE |
+| `hop_request_id` | -1 | SDK default endpoint; manual A30 requires a known standard ID 0..0x3FE |
 | `hop_brs` | false | Outgoing HOP FD BRS; invalid with classic CAN |
 | `transport_json` | SocketCAN `can0` | Strict backend-specific JSON |
 | `command_rate_hz` | 250 | SDK continuous-command scheduling ceiling |
@@ -54,6 +57,24 @@ Changes after configure require deactivate/cleanup first.
 
 `model` uses SDK names; `product_code` retains reported product identity and is not a model argument.
 
+### CAN handover and echo tests
+
+For HOP devices that support `~/can_configuration`, finish pending commands and
+stop the echo test before changing mode. The node drains readers and verifies
+the identity and registers on the responding route before it resumes polling.
+If a switch leaves the route unverified, run lifecycle `cleanup`, check the
+device settings and configure again. A successful manual switch updates the
+node's transport parameters, not the launch file. After changing a discovered
+wire mode, rerun discovery instead of reconfiguring from the old candidate.
+The device's BRS register is separate from the host's outgoing `hop_brs` flag.
+Changing the register alone does not change host transmission. Classic CAN
+always requires BRS off.
+
+Manual echo tests still use `angle_echo_test`. The Web console pairs an explicit
+start with an `angle_echo_renew` session identifier and renews only that active
+session. A late renewal cannot restart a stopped test. Cancellation prevents
+new submissions; already submitted commands may still complete.
+
 ## Runtime polling and publication
 
 | Parameter | Default | Meaning |
@@ -71,7 +92,10 @@ Changes after configure require deactivate/cleanup first.
 Unsupported positive query rates fail validation. Zero stops that channel's query request,
 without erasing cache or preventing command feedback. SDK cache changes trigger immediate publication;
 Idle cache checks are capped at 100 Hz; fresh samples still wake publication immediately,
-including when they arrive faster than 100 Hz. Only a new acquisition sequence produces state messages. Consumers derive staleness without replaying old data. Publication rate does not cap device polling.
+including when they arrive faster than 100 Hz. Early empty waits use an
+interruptible delay. Each acquisition is published once per session. Connection
+generations advance across verified mode changes even if the SDK instance is
+replaced. Consumers derive staleness without replaying old data. Publication rate does not cap device polling.
 
 `angle_feedback` accepts `query_only` (only query responses publish as angle state),
 `command_feedback_only` (no supplementary queries; requires `returns_current_state=true`),

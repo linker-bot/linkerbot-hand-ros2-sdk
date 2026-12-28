@@ -18,6 +18,7 @@ _SETTINGS = (
 )
 _READS = (
     *_SETTINGS,
+    "angles",
     "configured_angles",
     "configured_torques",
     "configured_speeds",
