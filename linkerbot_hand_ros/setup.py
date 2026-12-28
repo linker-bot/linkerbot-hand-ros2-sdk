@@ -22,9 +22,10 @@ setup(
     install_requires=[
         "setuptools",
         "PyYAML>=6",
-        "linkerbot-hand",
+        "linkerbot-hand==2.1.0",
+        "linkerbot-transport==2.1.0",
     ],
-    extras_require={"test": ["pytest"], "rs485": ["linkerbot-hand[rs485]"]},
+    extras_require={"test": ["pytest"], "rs485": ["linkerbot-hand[rs485]==2.1.0"]},
     python_requires=">=3.10",
     zip_safe=True,
     maintainer="zhuzhixiang",
