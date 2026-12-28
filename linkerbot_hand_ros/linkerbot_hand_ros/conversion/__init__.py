@@ -1,4 +1,4 @@
-"""Pure projections from Hand SDK 1.0 dataclasses to ROS interfaces."""
+"""Pure projections from Hand SDK dataclasses to ROS interfaces."""
 
 from .commands import command_status_to_message
 from .description import device_description_to_message

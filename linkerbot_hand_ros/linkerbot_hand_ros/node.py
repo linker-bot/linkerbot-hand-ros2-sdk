@@ -1,19 +1,19 @@
-"""Lifecycle ROS 2 driver for the single Hand SDK 1.0 facade."""
+"""Lifecycle ROS 2 driver for the SDK HandDevice facade."""
 
 # Lifecycle callbacks must contain and report transport/backend failures.
 # ruff: noqa: BLE001
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any, Protocol
 
 import rclpy
 from linkerbot_hand import HandDevice, HandSide, ValidationError
-from linkerbot_hand.capabilities.registry import get_declared_capabilities
-from linkerbot_hand.discovery import DiscoveryCandidate, DiscoveryStatus
+from linkerbot_hand.discovery import DiscoveryCandidate
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 from rclpy.exceptions import InvalidHandle
 from rclpy.executors import (
@@ -28,8 +28,10 @@ from linkerbot_hand_msgs.srv import ConfigureCAN
 from .angle_echo_test import AngleEchoTest
 from .can_settings import configure_can
 from .collection_clock import CollectionClock
+from .discovery_deployment import candidate_profile
 from .discovery_diagnostics import candidate_context, exception_details
 from .driver_config import (
+    RUNTIME_RATE_PARAMETERS,
     DriverConfiguration,
     read_driver_configuration,
     validate_polling_plan,
@@ -56,38 +58,27 @@ class LinkerbotHandNode(LifecycleNode):
         device_factory: DeviceFactory | None = None,
         *,
         discovery_candidate: DiscoveryCandidate | None = None,
+        discovery_side: str | None = None,
         **kwargs: Any,
     ) -> None:
-        if discovery_candidate is not None and (
-            not isinstance(discovery_candidate, DiscoveryCandidate)
-            or discovery_candidate.status is not DiscoveryStatus.VERIFIED
+        if discovery_candidate is not None and not isinstance(
+            discovery_candidate, DiscoveryCandidate
         ):
-            raise ValidationError("ROS discovery requires a verified SDK candidate")
+            raise ValidationError("ROS discovery requires an SDK candidate")
+        self._discovered_capabilities = (
+            None
+            if discovery_candidate is None
+            else candidate_profile(discovery_candidate, side=discovery_side)
+        )
         super().__init__("linkerbot_hand", **kwargs)
         self._parameter_lock = threading.RLock()
         self._angle_echo = AngleEchoTest()
+        self._echo_lease = ""
         self._collection_clock = CollectionClock(
             self.get_clock(), self._angle_echo.cancel
         )
         self._parameter_update_in_progress = False
         self._parameter_fault: str | None = None
-        self._discovered_capabilities = (
-            None
-            if discovery_candidate is None
-            else get_declared_capabilities(
-                discovery_candidate.model,
-                side=None
-                if discovery_candidate.side is HandSide.NOT_APPLICABLE
-                else discovery_candidate.side,
-                protocol="modbus_rtu"
-                if discovery_candidate.wire_protocol.value == "rs485"
-                else "hop"
-                if discovery_candidate.address.scheme
-                in {"hop_endpoint", "o30_hop_endpoint"}
-                else "legacy",
-                transport_kind=discovery_candidate.wire_protocol,
-            )
-        )
         self._discovery_location = (
             None
             if discovery_candidate is None
@@ -115,15 +106,30 @@ class LinkerbotHandNode(LifecycleNode):
                 "model": discovery_candidate.model,
                 "side": (
                     ""
-                    if discovery_candidate.side is HandSide.NOT_APPLICABLE
-                    else discovery_candidate.side.value
+                    if capabilities.side is HandSide.NOT_APPLICABLE
+                    else capabilities.side.value
                 ),
                 "transport_json": "",
             }
         declare_driver_parameters(self, defaults=identity_defaults)
+        self._side_defaulted = (
+            discovery_candidate is None
+            and self.get_parameter("model").value.strip().lower() == "a30"
+            and not self.get_parameter("side").value
+        )
+        if self._side_defaulted:
+            # Keep the original manual default, without confusing this with
+            # either an explicit override or a side reported by the hardware.
+            super().set_parameters_atomically([Parameter("side", value="left")])
         self.declare_parameter("angle_echo_test", False)
+        # A Web heartbeat must never have the authority to start a test.
+        self.declare_parameter("angle_echo_renew", "", ignore_override=True)
         channel = discovery_candidate.channel if discovery_candidate else None
         self._can_channel = channel
+        self._discovery_wire = (
+            discovery_candidate.wire_protocol if discovery_candidate else None
+        )
+        self._sync_can = None
         self.create_service(
             ConfigureCAN, "~/can_configuration", self._can_configuration
         )
@@ -139,7 +145,9 @@ class LinkerbotHandNode(LifecycleNode):
         elif discovery_candidate is not None:
             self._device_factory = lambda configuration: (
                 discovery_candidate.create_hand_device(
-                    config=configuration.device_config, clock=self._collection_clock
+                    side=discovery_side,
+                    config=configuration.device_config,
+                    clock=self._collection_clock,
                 )
             )
         else:
@@ -172,11 +180,21 @@ class LinkerbotHandNode(LifecycleNode):
             self._device = None
             self._configuration = None
         try:
+            if (
+                self._discovery_wire is not None
+                and self._discovered_capabilities.transport.kind != self._discovery_wire
+            ):
+                raise RuntimeError("CAN 帧模式已变更，请重新发现并启动节点")
             configuration = read_driver_configuration(
                 lambda name: self.get_parameter(name).value,
                 discovered_capabilities=self._discovered_capabilities,
             )
             self._configuration = configuration
+            if self._side_defaulted and configuration.model == "A30":
+                self.get_logger().warning(
+                    "A30 side omitted: using the manual default side=left "
+                    "(unverified). Set side:=left or side:=right explicitly."
+                )
             self._device = self._device_factory(configuration)
             self._interfaces = DriverInterfaces(
                 self,
@@ -202,11 +220,12 @@ class LinkerbotHandNode(LifecycleNode):
             return TransitionCallbackReturn.FAILURE
 
     def _can_configuration(self, request, response):
+        if not self._active or self._configuration is None or self._cleanup_incomplete:
+            response.message = "驱动尚未激活"
+            return response
         try:
             if self._angle_echo.enabled:
                 raise RuntimeError("请先关闭当前角度收发测试，再操作通信配置")
-            if not self._active or self._configuration is None:
-                raise RuntimeError("驱动尚未激活")
             configure_can(
                 self._require_device(),
                 self._configuration,
@@ -215,24 +234,87 @@ class LinkerbotHandNode(LifecycleNode):
                 response,
                 self._adopt_can_device,
                 clock=self._collection_clock,
+                suspend=self._suspend_can_device,
             )
             response.success = True
         except Exception as error:
             response.message = str(error)
+            if self._cleanup_incomplete and self._interfaces is not None:
+                self._active = False
+                response.message += "；通信切换未完成，需 cleanup 后重新配置"
+                try:
+                    if self.trigger_deactivate() == TransitionCallbackReturn.SUCCESS:
+                        self._close_device()
+                except Exception as deactivation_error:
+                    self._log_device_failure("CAN deactivate", deactivation_error)
         return response
 
-    def _adopt_can_device(self, device, config):
-        caps = device._get_profile()
-        configuration = replace(
-            self._configuration, device_config=config, declared_capabilities=caps
-        )
-        validate_polling_plan(caps, configuration.polling_plan)
-        self._interfaces.deactivate()
-        device.start_polling(configuration.polling_plan)
+    def _suspend_can_device(self):
+        with self._parameter_lock:
+            if (
+                not self._active
+                or self._angle_echo.enabled
+                or self._interfaces.commands.has_unfinished_commands
+            ):
+                raise RuntimeError("请等待已有控制命令完成，再操作通信配置")
+            self._active = False
+            self._cleanup_incomplete = True
+        self._interfaces.suspend_for_can_change()
+        # Take the new clock baseline before open can populate its cache.
+        self._interfaces.snapshot.new_connection()
+
+    def _adopt_can_device(self, device, configuration):
+        # The old SDK owner closed as part of the mode/BRS write. Retain
+        # the verified replacement immediately, even on activation failure.
         self._device = device
+        caps = device._get_profile()
+        configuration = replace(configuration, declared_capabilities=caps)
+        validate_polling_plan(caps, configuration.polling_plan)
+        if self._discovered_capabilities is not None:
+            self._discovered_capabilities = caps
+        self._sync_can_parameters(configuration)
+        device.start_polling(configuration.polling_plan)
         self._configuration = configuration
-        self._interfaces.apply_rates(configuration)
-        self._interfaces.activate(caps)
+        with self._parameter_lock:
+            self._active = True
+            try:
+                self._interfaces.activate(caps, configuration=configuration)
+            except Exception:
+                self._active = False
+                raise
+            self._cleanup_incomplete = False
+
+    def _sync_can_parameters(self, configuration):
+        config = configuration.device_config
+        values = {
+            "hop_transport": config.hop_transport.value,
+            "hop_brs": config.hop_brs,
+            "hop_request_id": -1
+            if config.hop_request_id is None
+            else config.hop_request_id,
+        }
+        transport = configuration.transport
+        if transport != self._configuration.transport:
+            values["transport_json"] = json.dumps(
+                {"backend": transport.backend.value, **asdict(transport)}
+            )
+        changes = [
+            Parameter(name, value=value)
+            for name, value in values.items()
+            if self.get_parameter(name).value != value
+        ]
+        if not changes:
+            return
+        with self._parameter_lock:
+            self._sync_can = {p.name: p.value for p in changes}
+            try:
+                result = super().set_parameters_atomically(changes)
+                if not result.successful or any(
+                    self.get_parameter(k).value != v for k, v in values.items()
+                ):
+                    raise RuntimeError(result.reason or "CAN 参数同步失败")
+            finally:
+                self._sync_can = None
 
     def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
         """Open, verify, start SDK polling, then enable ROS control surfaces."""
@@ -254,6 +336,12 @@ class LinkerbotHandNode(LifecycleNode):
             device.open()
             capabilities = device._get_profile()
             validate_polling_plan(capabilities, configuration.polling_plan)
+            if configuration.auto_detect_l30:
+                configuration = replace(
+                    configuration, declared_capabilities=capabilities
+                )
+                interfaces.bind_l30(configuration)
+                self._configuration = configuration
             device.start_polling(configuration.polling_plan)
             result = super().on_activate(state)
             if result != TransitionCallbackReturn.SUCCESS:
@@ -261,8 +349,10 @@ class LinkerbotHandNode(LifecycleNode):
             self._active = True
             interfaces.activate(capabilities)
             identity = capabilities.identity
+            side = identity.reported_side or identity.side
             self.get_logger().info(
-                f"activated model={capabilities.model} side={identity.side.value} "
+                f"activated model={capabilities.model} side={side.value} "
+                f"protocol={capabilities.protocol.value} "
                 f"firmware={identity.firmware or 'unknown'}"
             )
             return TransitionCallbackReturn.SUCCESS
@@ -348,6 +438,10 @@ class LinkerbotHandNode(LifecycleNode):
     def _on_set_parameters(self, parameters: list[Parameter]) -> SetParametersResult:
         """Validate only; another on-set callback can still reject this update."""
 
+        if self._sync_can is not None:
+            return SetParametersResult(
+                successful=self._sync_can == {p.name: p.value for p in parameters}
+            )
         if self._parameter_fault is not None or self._cleanup_incomplete:
             return SetParametersResult(
                 successful=False, reason="incomplete recovery requires cleanup"
@@ -468,16 +562,49 @@ class LinkerbotHandNode(LifecycleNode):
     def _commit_parameter_update(
         self, parameters: list[Parameter]
     ) -> SetParametersResult:
+        requested = {p.name: p.value for p in parameters}
+        lease = requested.get("angle_echo_renew")
+        if "angle_echo_renew" in requested:
+            if (
+                not isinstance(lease, str)
+                or not lease
+                or len(lease) > 128
+                or len(requested) != len(parameters)
+                or requested.keys() - {"angle_echo_test", "angle_echo_renew"}
+            ):
+                return SetParametersResult(successful=False, reason="无效的续租请求")
+            if requested.get("angle_echo_test") is True:
+                if self._angle_echo.enabled:
+                    return SetParametersResult(
+                        successful=False, reason="收发测试已开启"
+                    )
+            elif not self._active or lease != self._echo_lease:
+                return SetParametersResult(
+                    successful=False, reason="收发测试租约已失效"
+                )
+            elif "angle_echo_test" not in requested:
+                # A pure renewal is idempotent: same token, no parameter or
+                # polling changes. Never interpret a late renewal as a start.
+                try:
+                    self._angle_echo.renew()
+                    return SetParametersResult(successful=True)
+                except RuntimeError as error:
+                    return SetParametersResult(successful=False, reason=str(error))
         before = self._parameter_snapshot()
         previous = self._configuration
         runtime_attempted = False
         try:
             result = super().set_parameters_atomically(parameters)
+            if result.successful and "side" in requested:
+                self._side_defaulted = False
             if not result.successful or previous is None:
                 return result
-            updated = read_driver_configuration(
-                lambda name: self.get_parameter(name).value,
-                discovered_capabilities=self._discovered_capabilities,
+            # Keep the connected identity, negotiated layout and wire recipe.
+            updated = previous.with_runtime_rates(
+                {
+                    name: self.get_parameter(name).value
+                    for name in RUNTIME_RATE_PARAMETERS
+                }
             )
             if (
                 updated == previous
@@ -498,6 +625,10 @@ class LinkerbotHandNode(LifecycleNode):
             ):
                 runtime_attempted = True
                 self._apply_runtime_configuration(updated)
+                if "angle_echo_test" in requested:
+                    self._echo_lease = (
+                        lease if lease and requested["angle_echo_test"] else ""
+                    )
             return result
         except Exception as error:
             if not runtime_attempted and not self._restoration_parameters(
@@ -508,6 +639,13 @@ class LinkerbotHandNode(LifecycleNode):
             reason = self._error_text(error)
             recovery_errors = []
             if runtime_attempted and previous is not None:
+                # A compensating parameter update can restore polling, but
+                # never restart a test the operator explicitly stopped.
+                if requested.get("angle_echo_test") is False:
+                    self._echo_lease = ""
+                    before["angle_echo_test"] = Parameter(
+                        "angle_echo_test", value=False
+                    )
                 try:
                     self._apply_runtime_configuration(
                         previous, echo_enabled=before["angle_echo_test"].value
@@ -642,6 +780,7 @@ class LinkerbotHandNode(LifecycleNode):
             return False
 
     def _stop_polling(self) -> bool:
+        self._echo_lease = ""
         try:
             self._angle_echo.stop(
                 self._configuration.device_config.shutdown_timeout_s

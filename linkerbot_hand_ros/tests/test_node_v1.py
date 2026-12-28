@@ -1,4 +1,4 @@
-"""Lifecycle and callback contracts for the HandDevice 1.0 ROS path."""
+"""Lifecycle and callback contracts for the HandDevice ROS path."""
 
 from __future__ import annotations
 
@@ -13,6 +13,9 @@ from builtin_interfaces.msg import Time
 from diagnostic_msgs.msg import DiagnosticStatus
 from fakes_v1 import DeviceBuilder
 from linkerbot_hand import (
+    AckSupport,
+    CommandFamily,
+    CommandHandle,
     CommandSemantic,
     DataOrigin,
     LifecycleError,
@@ -22,6 +25,7 @@ from linkerbot_hand import (
 from linkerbot_hand.api._readings import FaultSample, L6FaultStatus, SampleMeta
 from linkerbot_hand.api._readings import _RawVectorSample as AngleSample
 from linkerbot_hand_ros.command_interface import CommandInterface
+from linkerbot_hand_ros.command_router import RoutedCommand
 from linkerbot_hand_ros.node import CALLBACK_GROUPS_PER_HAND, LinkerbotHandNode
 from rclpy.lifecycle import TransitionCallbackReturn
 from rclpy.parameter import Parameter
@@ -605,6 +609,42 @@ def test_status_publication_does_not_hold_command_tracking_lock(
     assert len(publisher.messages) == 1
 
 
+def test_status_uses_one_snapshot_even_when_ack_arrives_during_conversion(
+    manual_status_node_rig, monkeypatch
+):
+    node, _ = manual_status_node_rig
+    commands = node._interfaces.commands
+    output = FakePublisher()
+    monkeypatch.setattr(commands, "_status_publisher", output)
+    handle = CommandHandle(
+        1,
+        CommandFamily.ANGLE_TARGET,
+        ack_support=AckSupport.SUPPORTED,
+        accepted_at=time.monotonic(),
+    )
+    handle._mark_dispatched(timestamp=time.monotonic(), sent_frames=1)
+    history = CommandHandle.history.fget
+    reads = []
+
+    def read(current):
+        result = history(current)
+        reads.append(len(result))
+        if len(reads) == 1:
+            current._mark_acknowledged(timestamp=time.monotonic())
+        return result
+
+    monkeypatch.setattr(CommandHandle, "history", property(read))
+    commands.track(RoutedCommand(1, 2, Time(), handle))
+    assert commands.publish_updates() == 1
+    assert commands.publish_updates() == 1
+    assert commands.publish_updates() == 0
+    first, second = (batch.statuses[0] for batch in output.messages)
+    assert first.stage == first.STAGE_DISPATCHED
+    assert second.stage == second.STAGE_ACKNOWLEDGED
+    assert reads == [2, 3]
+    assert not commands.tracked_count
+
+
 def test_changed_command_statuses_share_one_dds_publication(manual_status_node_rig):
     node, _builder = manual_status_node_rig
     commands = node._interfaces.commands
@@ -894,6 +934,70 @@ def test_echo_cannot_start_while_inactive_or_on_unverified_feedback_model(node_r
     assert not result.successful
     assert node._active
     assert not node.get_parameter("angle_echo_test").value
+
+
+def test_web_renewal_never_starts_or_extends_a_replacement_test(node_rig, monkeypatch):
+    node, _ = node_rig
+    node.trigger_configure()
+    node.trigger_activate()
+    echo = node._angle_echo
+    starts = []
+
+    def start(*_):
+        starts.append(True)
+        echo.enabled = echo._running = True
+        echo._deadline = time.monotonic() + 5
+        echo._stop.clear()
+
+    monkeypatch.setattr(type(echo), "validate", staticmethod(lambda *_: None))
+    monkeypatch.setattr(echo, "start", start)
+    enable = Parameter("angle_echo_test", value=True)
+    disable = Parameter("angle_echo_test", value=False)
+    token = Parameter("angle_echo_renew", value="lease-1")
+    set_params = node.set_parameters_atomically
+    assert not set_params([token]).successful
+    assert set_params([enable, token]).successful
+    assert set_params([token]).successful
+    assert set_params([disable]).successful
+    assert not set_params([token]).successful
+    assert len(starts) == 1
+    assert set_params([enable]).successful
+    assert not set_params([token]).successful
+    assert not set_params([disable, token]).successful
+    assert echo.enabled
+    assert set_params([disable]).successful
+
+
+def test_recovering_from_polling_failure_cannot_restart_echo(node_rig, monkeypatch):
+    node, _ = node_rig
+    node.trigger_configure()
+    node.trigger_activate()
+    echo = node._angle_echo
+    calls = []
+
+    def start(*_):
+        calls.append("start")
+        echo.enabled = True
+
+    def polling(plan):
+        if plan.angles_hz == 40:
+            raise RuntimeError("rejected rate")
+
+    monkeypatch.setattr(type(echo), "validate", staticmethod(lambda *_: None))
+    monkeypatch.setattr(echo, "start", start)
+    monkeypatch.setattr(node._device, "start_polling", polling)
+    enable = Parameter("angle_echo_test", value=True)
+    assert node.set_parameters_atomically([enable]).successful
+    result = node.set_parameters_atomically(
+        [
+            Parameter("angle_echo_test", value=False),
+            Parameter("angles_hz", value=40.0),
+        ]
+    )
+    assert not result.successful and "rejected rate" in result.reason
+    assert calls == ["start"] and not echo.enabled
+    assert not node.get_parameter("angle_echo_test").value
+    assert node.get_parameter("angles_hz").value == 100.0
 
 
 def test_sensor_information_service_uses_existing_worker_without_sampling_force(

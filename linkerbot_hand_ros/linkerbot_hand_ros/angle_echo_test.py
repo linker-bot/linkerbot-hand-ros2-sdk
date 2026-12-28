@@ -145,11 +145,13 @@ class AngleEchoTest:
         raise RuntimeError("实测角度快照与健康状态持续不同步，收发测试已停止")
 
     def start(self, device, configuration):
+        self._stop = threading.Event()
         self.validate(device, configuration)
         if device.get_health().pending_commands:
             raise RuntimeError("仍有待发控制命令，请等待完成后开启测试")
         generation, _ = self._pose(device)
-        self._stop = threading.Event()
+        if self._stop.is_set():
+            raise RuntimeError("收发测试启动已取消")
         with self._lock:
             self.enabled = True
             self._running = True
@@ -179,6 +181,7 @@ class AngleEchoTest:
             if (
                 not self.enabled
                 or not self._running
+                or self._stop.is_set()
                 or time.monotonic() >= self._deadline
             ):
                 raise RuntimeError(
@@ -271,7 +274,18 @@ class AngleEchoTest:
                 _, angle = self._pose(
                     device, generation, sequence, fresh_since=observed_at
                 )
-                self._handle = device.set_angles(angle.raw)
+                # The pose read can cross cancellation, lease expiry or a
+                # reconnect. Admit only this nonblocking submission; the clock
+                # callback just sets the event and never waits for I/O.
+                current = device.get_snapshot().connection_generation
+                with self._lock:
+                    if current != generation:
+                        raise RuntimeError("连接代次变化，收发测试已停止")
+                    if time.monotonic() >= self._deadline:
+                        raise RuntimeError("浏览器续租超时，收发测试已停止")
+                    if self._stop.is_set():
+                        break
+                    self._handle = device.set_angles(angle.raw)
                 stage = self._handle.wait(
                     timeout=configuration.device_config.shutdown_timeout_s
                 )

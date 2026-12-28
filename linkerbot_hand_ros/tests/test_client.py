@@ -233,7 +233,7 @@ def test_wait_for_terminal_status_uses_sdk_stage_not_mechanical_arrival(client_r
     assert result[0].stage == HandCommandStatus.STAGE_DISPATCHED
 
 
-@pytest.mark.parametrize("model", ["L20", "L20Lite", "O20", "O30"])
+@pytest.mark.parametrize("model", ["L20", "L20Lite", "O30"])
 def test_current_and_torque_limit_publications_follow_distinct_capabilities(
     client_rig, model
 ):

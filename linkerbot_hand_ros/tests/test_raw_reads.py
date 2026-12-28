@@ -44,6 +44,7 @@ from linkerbot_hand_msgs.msg import (
 from linkerbot_hand_msgs.srv import GetRawValues, Recover, SetRawValues
 
 _CHANNELS = (
+    TelemetrySemantic.ANGLES,
     TelemetrySemantic.CONFIGURED_SPEEDS,
     TelemetrySemantic.CONFIGURED_ACCELERATIONS,
     TelemetrySemantic.CURRENT_LIMITS,
@@ -700,9 +701,12 @@ def test_raw_read_rejects_invalid_timeout_before_device_io(rig, timeout):
     assert len(rig.peer.sent) == before
 
 
-def test_raw_read_reports_timeout_without_successful_state(rig):
+@pytest.mark.parametrize(
+    "semantic", [TelemetrySemantic.CONFIGURED_SPEEDS, TelemetrySemantic.ANGLES]
+)
+def test_raw_read_reports_timeout_without_successful_state(rig, semantic):
     rig.peer.drop_reads = True
-    response = rig.call(TelemetrySemantic.CONFIGURED_SPEEDS, 0.05)
+    response = rig.call(semantic, 0.05)
     assert not response.success
     assert response.error_code == ErrorCode.TIMEOUT.value
     assert list(response.raw) == []

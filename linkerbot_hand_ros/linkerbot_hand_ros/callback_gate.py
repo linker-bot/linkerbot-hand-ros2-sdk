@@ -72,6 +72,13 @@ class CallbackGate:
         with self._condition:
             return self._open
 
+    def reopen(self) -> None:
+        """Resume callbacks after a drained device handover."""
+        with self._condition:
+            if self._in_flight:
+                raise LifecycleError("previous device callbacks are still running")
+            self._open = True
+
     @property
     def in_flight(self) -> int:
         with self._condition:

@@ -65,7 +65,6 @@ def limit_sample(*, sequence=7, origin=DataOrigin.DEVICE_RESPONSE):
         ("o6", "right"),
         ("l20lite", "right"),
         ("l20", "right"),
-        ("o20", "right"),
         ("l30", ""),
         ("o30", "right"),
     ],

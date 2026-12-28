@@ -13,7 +13,15 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def configure_can(
-    device, configuration, channel, request, response, adopt, *, clock=None
+    device,
+    configuration,
+    channel,
+    request,
+    response,
+    adopt,
+    *,
+    clock=None,
+    suspend=None,
 ):
     caps = device._get_profile()
     if not caps.operations.read_can_configuration:
@@ -34,7 +42,7 @@ def configure_can(
     vendor = isinstance(configuration.transport, VendorCANFDConfiguration)
     response.can_switch_mode = (
         socket is not None or vendor or {"can", "can_fd"} <= recipes.keys()
-    ) and caps.model in ("L6", "O6", "O30")
+    ) and caps.operations.write_can_configuration
     response.active_mode, response.mode, response.brs = wire, current, before.brs
     if request.action == "read":
         return
@@ -52,7 +60,14 @@ def configure_can(
     expected = replace(before, interface_type=2 if mode == "can_fd" else 1, brs=brs)
 
     def verify(hand, active):
-        if hand._get_profile().identity.serial_number != serial:
+        current_caps = hand._get_profile()
+        if (
+            not current_caps.identity.verified
+            or current_caps.identity.serial_number != serial
+            or current_caps.model != caps.model
+            or current_caps.side != caps.side
+            or current_caps.transport.kind.value != active
+        ):
             raise RuntimeError("重新连接后设备序列号不匹配")
         if hand.get_can_configuration() != expected:
             raise RuntimeError("设备回读与目标配置不符")
@@ -70,6 +85,7 @@ def configure_can(
         persist(device)
         return
     alternate = None
+    target = configuration
     if mode != wire and request.action == "mode":
         kind = TransportKind(mode)
         config = replace(
@@ -77,6 +93,16 @@ def configure_can(
             hop_transport=kind,
             hop_brs=brs,
             hop_request_id=before.request_id,
+        )
+        target = replace(
+            configuration,
+            declared_capabilities=get_declared_capabilities(
+                caps.model,
+                side=caps.side.value,
+                protocol="hop",
+                transport_kind=kind,
+            ),
+            device_config=config,
         )
         if mode in recipes:
             alternate = HandDevice(
@@ -88,40 +114,33 @@ def configure_can(
                 transport=recipes[mode].create_transport(),
             )
         elif socket or vendor:
-            alternate = create_hand_device(
+            transport = (
                 replace(
-                    configuration,
-                    declared_capabilities=get_declared_capabilities(
-                        caps.model,
-                        side=caps.side.value,
-                        protocol="hop",
-                        transport_kind=kind,
-                    ),
-                    transport=replace(
-                        socket,
-                        data_bitrate=None,
-                        auto_reconfigure=False,
-                        receive_own_messages=False,
-                    )
-                    if socket
-                    else configuration.transport,
-                    device_config=config,
-                ),
-                clock=clock,
+                    socket,
+                    data_bitrate=None,
+                    auto_reconfigure=False,
+                    receive_own_messages=False,
+                )
+                if socket
+                else configuration.transport
             )
-    device.stop_polling()
+            alternate = create_hand_device(
+                replace(target, transport=transport), clock=clock
+            )
+            if configuration.transport is not None:
+                target = replace(target, transport=transport)
+
+    # Both SDK setters may close the old connection, even on failure.
+    # Never resume a route until its identity and registers have been verified.
     try:
+        if suspend is not None:
+            suspend()
+        device.stop_polling()
         if request.action == "mode":
             device.set_can_mode(mode)
         else:
             device.set_can_brs(brs)
-    except Exception:
-        device.open()
-        device.start_polling(configuration.polling_plan)
-        raise
-    if alternate is not None:
-        adopted = False
-        try:
+        if alternate is not None:
             try:
                 alternate.open()
             except Exception:
@@ -131,21 +150,18 @@ def configure_can(
                 )
             else:
                 verify(alternate, mode)
-                adopt(alternate, config)
-                adopted = True
-                persist(alternate)
+                # The node retains the new owner even if activation fails.
+                verified, alternate = alternate, None
+                adopt(verified, target)
+                persist(verified)
                 response.message = "设备已切换，驱动已恢复轮询"
                 return
-        finally:
-            if not adopted:
-                alternate.close()
-    device.open()
-    try:
-        verify(device, wire)
-        persist(device)
-        if wire != mode:
-            response.message = (
-                "寄存器已更新，当前帧格式尚未改变，请在设备重启后重新发现"
-            )
     finally:
-        device.start_polling(configuration.polling_plan)
+        if alternate is not None:
+            alternate.close()
+    device.open()
+    verify(device, wire)
+    adopt(device, configuration)
+    persist(device)
+    if wire != mode:
+        response.message = "寄存器已更新，当前帧格式尚未改变，请在设备重启后重新发现"

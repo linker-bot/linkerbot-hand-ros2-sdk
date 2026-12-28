@@ -35,7 +35,6 @@ activate = test_limit_compensations.activate
         ("L20Lite", "left"),
         ("L20", "right"),
         ("L30", ""),
-        ("O20", "left"),
         ("O30", "right"),
     ],
 )

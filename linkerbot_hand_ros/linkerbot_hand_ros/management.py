@@ -72,6 +72,7 @@ _CONFIG_SETTERS = {
     "torque_kd": CommandSemantic.TORQUE_KD,
 }
 _RAW_GETTERS = {
+    TelemetrySemantic.ANGLES: "get_angles",
     TelemetrySemantic.CONFIGURED_ANGLES: "get_configured_angles",
     TelemetrySemantic.CONFIGURED_TORQUES: "get_configured_torques",
     TelemetrySemantic.STALL_HOLD_TORQUES: "get_stall_hold_torques",
@@ -129,15 +130,32 @@ class ManagementInterface:
         )
         self._callback_group = MutuallyExclusiveCallbackGroup()
         self._services: list[Any] = []
+        self._services_ready = False
 
-    def create(self) -> None:
+    def create(self, capabilities: DeviceCapabilities | None = None) -> None:
         """Allocate services after the driver has retained this cleanup owner."""
 
+        if self._services_ready:
+            # Deactivation retains services and the device lease. Never admit
+            # commands for a different dialect on reactivation.
+            if (
+                capabilities is not None
+                and self._capabilities.protocol != capabilities.protocol
+            ):
+                raise ValidationError("L30 protocol changed; clean up and reconfigure")
+            return
+        if self._services:
+            # A registration failure can also fail to unwind. Retry cleanup
+            # before replacing the services; a partial set is never usable.
+            self.destroy()
+        if capabilities is not None:
+            self._capabilities = capabilities
         try:
             self._create_services()
         except Exception:
             self.destroy()
             raise
+        self._services_ready = True
 
     def activate(self) -> None:
         """Enable bounded active-read work for the lifecycle active state."""
@@ -152,6 +170,7 @@ class ManagementInterface:
     def destroy(self) -> None:
         """Stop work and destroy every service entity."""
 
+        self._services_ready = False
         self.deactivate()
         while self._services:
             self._node.destroy_service(self._services[-1])
