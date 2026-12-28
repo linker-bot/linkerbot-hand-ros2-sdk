@@ -6,12 +6,20 @@ import time
 import pytest
 import rclpy
 import test_limit_compensations
-from fakes_v1 import DeviceBuilder
+from fakes_v1 import DeviceBuilder, FakeRuntime
 from lifecycle_msgs.msg import Transition
 from lifecycle_msgs.srv import ChangeState
-from linkerbot_hand import CommandSemantic, ErrorCode, TelemetrySemantic
+from linkerbot_hand import (
+    CommandSemantic,
+    ErrorCode,
+    HandDevice,
+    ProtocolKind,
+    TelemetrySemantic,
+)
+from linkerbot_hand.capabilities.registry import get_declared_capabilities
 from linkerbot_hand_ros.executor import MultiThreadedExecutor
 from linkerbot_hand_ros.node import LinkerbotHandNode
+from linkerbot_hand_ros.transport_factory import create_hand_device
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.lifecycle import TransitionCallbackReturn
 from rclpy.node import Node
@@ -22,7 +30,7 @@ from linkerbot_hand_ros import management as management_module
 activate = test_limit_compensations.activate
 rig = test_limit_compensations.rig
 
-from linkerbot_hand_msgs.msg import HandStallProtectionState
+from linkerbot_hand_msgs.msg import HandJointCommand, HandStallProtectionState
 from linkerbot_hand_msgs.srv import SetRawValues, SubmitCommand
 
 CONTROLS = ("angles", "speeds", "current_limits", "torques_limits", "torques")
@@ -54,7 +62,6 @@ CONFIG_STATES = (
         ("O6", "legacy"),
         ("L20Lite", "legacy"),
         ("L20", "legacy"),
-        ("O20", "legacy"),
         ("L30", "legacy"),
         ("O30", "hop"),
         ("L6", "hop"),
@@ -101,6 +108,212 @@ def test_model_endpoints_separate_configuration_from_live_state(model, protocol)
         }
         assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
         assert not node._interfaces.commands._subscriptions
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize("protocol", ["legacy", "l30_z"])
+def test_manual_l30_binds_control_and_services_after_open(protocol, monkeypatch):
+    if protocol == "l30_z" and not hasattr(ProtocolKind, "L30_Z"):
+        pytest.skip("L30-Z SDK required")
+    profile = get_declared_capabilities("L30", protocol=protocol)
+
+    def runtime(**options):
+        options["capabilities"] = profile
+        return FakeRuntime(**options)
+
+    def make_hand(**kwargs):
+        assert kwargs["protocol"] is None
+        return HandDevice(**kwargs, runtime_factory=runtime)
+
+    rclpy.init()
+    node = LinkerbotHandNode(
+        device_factory=lambda config: create_hand_device(
+            config, device_factory=make_hand
+        ),
+        parameter_overrides=[Parameter("model", value="L30")],
+    )
+    try:
+        assert node.get_parameter("side").value == ""
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        interfaces = node._interfaces
+        assert not interfaces.management._services
+        descriptions = []
+        monkeypatch.setattr(
+            interfaces.snapshot._capabilities_publisher, "publish", descriptions.append
+        )
+        for _ in range(2):
+            descriptions.clear()
+            assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+            generation = node._require_device().get_snapshot().connection_generation
+            assert [m.connection_generation for m in descriptions] == [generation]
+            assert descriptions[0].verified
+            services = [
+                s.srv_name.rsplit("/", 1)[-1] for s in interfaces.management._services
+            ]
+            assert len(services) == len(set(services))
+            topics = {
+                s.topic_name.rsplit("/", 1)[-1]
+                for s in interfaces.commands._subscriptions
+            }
+            assert ("torques" in topics) == (protocol == "l30_z")
+            assert ("current_limits" in topics) == (protocol == "legacy")
+            assert ("get_configured_torques" in services) == (protocol == "l30_z")
+            assert ("get_current_limits" in services) == (protocol == "legacy")
+            assert ("calibrate" in services) == (protocol == "legacy")
+            actual = interfaces.snapshot._published_capabilities
+            assert actual.identity.verified and actual.protocol is profile.protocol
+            assert actual.joints == profile.joints
+            assert node.set_parameters_atomically(
+                [Parameter("faults_hz", value=2.0)]
+            ).successful
+            assert (
+                node._configuration.declared_capabilities.protocol is profile.protocol
+            )
+            assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_first_description_matches_the_active_connection(rig, monkeypatch):
+    node, _ = rig
+    assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+    descriptions = []
+    monkeypatch.setattr(
+        node._interfaces.snapshot._capabilities_publisher,
+        "publish",
+        descriptions.append,
+    )
+    assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+    generation = node._require_device().get_snapshot().connection_generation
+    assert [m.connection_generation for m in descriptions] == [generation]
+    assert descriptions[0].verified
+
+
+def test_command_waiting_for_parameters_cannot_cross_reactivation(rig, monkeypatch):
+    node, builder = rig
+    activate(node)
+    callback = next(
+        s.callback
+        for s in node._interfaces.commands._subscriptions
+        if s.topic_name.endswith("/angles")
+    )
+    message = HandJointCommand(
+        client_id=1,
+        user_sequence=1,
+        representation=HandJointCommand.REPRESENTATION_PERCENT,
+        values=[50.0] * len(builder.latest_runtime.capabilities.joints),
+    )
+    waiting = threading.Event()
+    lock = node._parameter_lock
+
+    class ObservedLock:
+        def __enter__(self):
+            waiting.set()
+            lock.acquire()
+
+        def __exit__(self, *args):
+            lock.release()
+
+    monkeypatch.setattr(node, "_parameter_lock", ObservedLock())
+    worker = threading.Thread(target=callback, args=(message,))
+    try:
+        with lock:
+            worker.start()
+            assert waiting.wait(timeout=2)
+            assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
+            assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+    finally:
+        worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert not builder.latest_runtime.submissions
+
+
+def test_old_l30_subscription_cannot_command_a_replacement_hand():
+    if not hasattr(ProtocolKind, "L30_Z"):
+        pytest.skip("L30-Z SDK required")
+    protocols = iter(("legacy", "l30_z"))
+    runtimes = []
+
+    def runtime(**options):
+        options["capabilities"] = get_declared_capabilities(
+            "L30", protocol=next(protocols)
+        )
+        runtimes.append(FakeRuntime(**options))
+        return runtimes[-1]
+
+    def angles_callback():
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        return next(
+            s.callback
+            for s in node._interfaces.commands._subscriptions
+            if s.topic_name.endswith("/angles")
+        )
+
+    rclpy.init()
+    node = LinkerbotHandNode(
+        device_factory=lambda config: create_hand_device(
+            config,
+            device_factory=lambda **kw: HandDevice(**kw, runtime_factory=runtime),
+        ),
+        parameter_overrides=[Parameter("model", value="L30")],
+    )
+    try:
+        stale = angles_callback()
+        assert node.trigger_deactivate() == TransitionCallbackReturn.SUCCESS
+        assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+        current = angles_callback()
+        message = HandJointCommand(
+            client_id=1,
+            user_sequence=1,
+            representation=HandJointCommand.REPRESENTATION_PERCENT,
+            values=[50.0] * 17,
+        )
+        stale(message)
+        assert not runtimes[-1].submissions
+        current(message)
+        assert len(runtimes[-1].submissions) == 1
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def test_manual_l30_retry_cannot_activate_with_partial_management_services(monkeypatch):
+    rclpy.init()
+    node = LinkerbotHandNode(
+        device_factory=DeviceBuilder(),
+        parameter_overrides=[Parameter("model", value="L30")],
+    )
+    try:
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        management = node._interfaces.management
+        create_service = node.create_service
+
+        def fail_second_service(*args, **kwargs):
+            if management._services:
+                raise RuntimeError("registration failed")
+            return create_service(*args, **kwargs)
+
+        def fail_cleanup(service):
+            raise RuntimeError("cleanup failed")
+
+        with monkeypatch.context() as blocked:
+            blocked.setattr(node, "destroy_service", fail_cleanup)
+            with monkeypatch.context() as registration:
+                registration.setattr(node, "create_service", fail_second_service)
+                assert node.trigger_activate() == TransitionCallbackReturn.FAILURE
+            assert len(management._services) == 1
+            assert node.trigger_activate() == TransitionCallbackReturn.FAILURE
+            assert not management.worker_active
+
+        assert node.trigger_activate() == TransitionCallbackReturn.SUCCESS
+        names = [s.srv_name.rsplit("/", 1)[-1] for s in management._services]
+        assert len(names) == len(set(names))
+        assert {"get_device_info", "enable", "disable", "calibrate"} <= set(names)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

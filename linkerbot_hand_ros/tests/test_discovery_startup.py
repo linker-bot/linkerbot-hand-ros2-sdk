@@ -15,6 +15,7 @@ from fakes_v1 import DeviceBuilder
 from linkerbot_hand import (
     DeviceInfo,
     HandSide,
+    ProtocolKind,
     SampleMeta,
     SampleTimestamp,
     TransportKind,
@@ -283,7 +284,7 @@ def _candidate(
             else "test_endpoint",
             40 if provider == "rs485" else 0x17,
             40 if provider == "rs485" else 0x417 if model == "O30" else 0x18,
-            model in {"L30", "O20"},
+            model == "L30",
             node_id=40 if provider == "rs485" else 13 if model == "L30" else None,
         ),
         status=DiscoveryStatus.VERIFIED,
@@ -323,9 +324,25 @@ def _partial(candidate):
     )
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "L20Lite", "L20", "O20", "L30", "O30"])
+@pytest.fixture
+def configured_candidates(monkeypatch):
+    """Observe the actual SDK call, including when the protocol is bound lazily."""
+    configured = []
+    create = DiscoveryCandidate.create_hand_device
+
+    def record(candidate, *args, **kwargs):
+        device = create(candidate, *args, **kwargs)
+        configured.append(candidate)
+        return device
+
+    monkeypatch.setattr(DiscoveryCandidate, "create_hand_device", record)
+    return configured
+
+
+@pytest.mark.parametrize("model", ["L6", "O6", "L20Lite", "L20", "L30", "O30"])
 def test_verified_candidate_is_configured_via_real_sdk_factory_without_runtime_io(
     model,
+    configured_candidates,
 ):
     factory = Mock(side_effect=FakeTransport)
     candidate = _candidate(model, factory=factory)
@@ -344,6 +361,7 @@ def test_verified_candidate_is_configured_via_real_sdk_factory_without_runtime_i
         assert factory.call_count == 0
         assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
         assert factory.call_count == 1
+        assert configured_candidates == [candidate]
         assert node._configuration.transport is None
         assert node._configuration.device_config.command_rate_hz == 80.0
         assert node._device._runtime is None
@@ -356,7 +374,7 @@ def test_verified_candidate_is_configured_via_real_sdk_factory_without_runtime_i
             assert node._device._config.o30_request_id == 0x17
         if model == "L30":
             assert node.get_parameter("side").value == ""
-            assert node._device._protocol_backend._node_id == 13
+            assert configured_candidates[0].address.node_id == 13
         assert not node.set_parameters_atomically(
             [Parameter("model", value="O6" if model != "O6" else "L6")]
         ).successful
@@ -484,6 +502,47 @@ def _save_one(tmp_path, candidate=None, *, autostart=False):
     path = output_path(str(tmp_path / "hands.yaml"))
     save_deployment(path, deployment_from_selection(config, selected, autostart))
     return path
+
+
+@pytest.mark.skipif(not hasattr(ProtocolKind, "L30_Z"), reason="L30-Z SDK required")
+def test_l30_z_deployment_preserves_variant_node_and_reported_side(
+    tmp_path, configured_candidates
+):
+    hand = _candidate("L30", HandSide.RIGHT)
+    hand = replace(hand, address=replace(hand.address, scheme="l30_z_node_id"))
+    deployment = load_deployment(_save_one(tmp_path, hand))
+    match = deployment.hands[0].match
+    assert match["address"]["scheme"] == "l30_z_node_id"
+    assert match["reported_side"] == "right"
+    assert match["side"] == "not_applicable"
+    other = replace(hand, address=replace(hand.address, scheme="l30_node_id"))
+    with pytest.raises(ValidationError, match="matched 0"):
+        select_hands(
+            deployment.discovery,
+            deployment=deployment,
+            scan=lambda _: _report(other),
+            emit=lambda _: None,
+        )
+    selected = select_hands(
+        deployment.discovery,
+        deployment=deployment,
+        scan=lambda _: _report(hand),
+        emit=lambda _: None,
+    )
+    rclpy.init()
+    node = LinkerbotHandNode(discovery_candidate=selected[0].candidate)
+    try:
+        assert node.get_parameter("protocol").value == "l30_z"
+        assert node.get_parameter("side").value == ""
+        assert node.trigger_configure() == TransitionCallbackReturn.SUCCESS
+        assert node._require_device()._get_profile().protocol is ProtocolKind.L30_Z
+        assert configured_candidates == [hand]
+        assert configured_candidates[0].address.node_id == 13
+        assert node._require_device()._transport.sent == ()
+        assert node.trigger_cleanup() == TransitionCallbackReturn.SUCCESS
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 def test_saved_roles_survive_alias_numbering_and_ignore_new_devices(tmp_path):

@@ -163,12 +163,19 @@ def check_hand_mode(context):
     discover = _boolean(_value(context, "discover", "false"), "discover")
     if discover:
         conflicts = IDENTITY_PARAMETERS & context.launch_configurations.keys()
+        if _value(context, "side") in {"left", "right"}:
+            conflicts.discard("side")
         if conflicts:
             raise ValueError(
                 f"discover cannot use explicit manual parameters {sorted(conflicts)}; use channels or discovery_config"
             )
+        # Never let manual launch's default "left" resolve incomplete identities.
+        context.launch_configurations.setdefault("side", "")
     elif _value(context, "channels") or _value(context, "discovery_config"):
         raise ValueError("channels/discovery_config require discover:=true")
+    elif _value(context, "model").strip().lower() in ("l30", "a30"):
+        # Preserve omission: L30 reports its side, A30 may not report it.
+        context.launch_configurations.setdefault("side", "")
     return []
 
 
@@ -245,6 +252,7 @@ def build_hand_launch(context, *, arguments):
                 _typed_strings(
                     {
                         "discovery_mode": "single",
+                        "discovery_side": _value(context, "side"),
                         "discovery_config_json": json.dumps(_settings(context)),
                         "driver_parameters_json": json.dumps(runtime),
                         "discovery_namespace": make_namespace_absolute(

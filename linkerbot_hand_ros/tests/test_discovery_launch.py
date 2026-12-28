@@ -72,6 +72,18 @@ def test_hand_manual_keeps_original_defaults_and_lifecycle_launch(actions):
     assert node.namespace.perform(context) == ""
 
 
+@pytest.mark.parametrize("side", [None, "", "left", "right"])
+@pytest.mark.parametrize("model", ["L30", "A30"])
+def test_manual_launch_preserves_omitted_side_and_protocol(actions, side, model):
+    values = {"model": model, "autostart": "false"}
+    if side is not None:
+        values["side"] = side
+    context, nodes = _hand_launch(values)
+    params = nodes[0].parameters[0]
+    assert params["side"].evaluate(context) == (side or "")
+    assert params["protocol"].evaluate(context) == ""
+
+
 @pytest.mark.parametrize("discover", ["false", "true"])
 @pytest.mark.parametrize("level", ["info", "debug"])
 def test_hand_log_level_reaches_manual_and_discovery_processes(
@@ -153,6 +165,7 @@ def test_hand_discover_routes_to_same_container_with_root_namespace_and_runtime_
     assert node.executable == "hand_container"
     params = node.parameters[0]
     assert params["discovery_namespace"] == "/"
+    assert params["discovery_side"] == ""
     assert params["autostart_override"] == "false"
     assert json.loads(params["discovery_config_json"])["channels"] == ["can1"]
     runtime = json.loads(params["driver_parameters_json"])
@@ -181,13 +194,21 @@ def test_single_discovery_namespace_follows_ros_parent_and_absolute_rules(
 
 @pytest.mark.parametrize(
     "name,value",
-    [("model", "l6"), ("side", "left"), ("side", ""), ("transport_json", "{}")],
+    [("model", "l6"), ("side", "auto"), ("side", ""), ("transport_json", "{}")],
 )
 def test_even_explicit_old_default_identity_is_rejected_in_auto_mode(
     actions, name, value
 ):
     with pytest.raises(ValueError, match="explicit manual"):
         _hand_launch({"discover": "true", name: value})
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_explicit_discovery_side_is_separate_from_manual_identity(actions, side):
+    _, nodes = _hand_launch({"discover": "true", "side": side})
+    params = nodes[0].parameters[0]
+    assert params["discovery_side"] == side
+    assert "side" not in json.loads(params["driver_parameters_json"])
 
 
 @pytest.mark.parametrize(

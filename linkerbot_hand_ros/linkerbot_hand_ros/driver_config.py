@@ -1,4 +1,4 @@
-"""Validated, zero-I/O configuration for the Hand SDK 1.0 ROS driver."""
+"""Validated, zero-I/O configuration for the Hand SDK ROS driver."""
 
 from __future__ import annotations
 
@@ -112,6 +112,7 @@ class DriverConfiguration:
     polling_plan: PollingPlan
     publish_rate_hz: float
     diagnostic_rate_hz: float
+    auto_detect_l30: bool = False
 
     @property
     def model(self) -> str:
@@ -193,8 +194,11 @@ def read_driver_configuration(
         "legacy",
         "hop",
         "modbus_rtu",
+        "l30_z",
     ):
-        raise ValidationError("protocol must be empty, legacy, hop or modbus_rtu")
+        raise ValidationError(
+            "protocol must be empty, legacy, hop, modbus_rtu or l30_z"
+        )
     if not isinstance(wire, str) or wire not in ("", "can", "can_fd"):
         raise ValidationError("hop_transport must be empty, can or can_fd")
     if type(request_id) is not int or not -1 <= request_id <= 0x3FE:
@@ -311,6 +315,11 @@ def read_driver_configuration(
     validate_polling_plan(capabilities, plan)
     return DriverConfiguration(
         declared_capabilities=capabilities,
+        auto_detect_l30=(
+            capabilities.model == "L30"
+            and not protocol
+            and discovered_capabilities is None
+        ),
         transport=transport,
         device_config=device_config,
         polling_plan=plan,

@@ -21,6 +21,8 @@ from linkerbot_hand.discovery import (
     DiscoveryConfig,
     DiscoveryFailure,
     DiscoveryReport,
+    DiscoveryStatus,
+    IncompleteIdentityError,
     MiniCANFDDiscoveryConfig,
     NoHandFoundError,
     discover_hands,
@@ -119,12 +121,24 @@ def runtime_parameters(
     return parameters
 
 
-def candidate_match(candidate: DiscoveryCandidate) -> dict:
+def _missing_hop_side(candidate: DiscoveryCandidate) -> bool:
+    """Offer only a side override; the SDK opens the original pinned candidate."""
+    return (
+        candidate.status is DiscoveryStatus.PARTIAL
+        and candidate.model is not None
+        and candidate.address.scheme in {"hop_endpoint", "o30_hop_endpoint"}
+        and candidate.side is None
+        and candidate.reported_side is None
+        and {problem.code for problem in candidate.problems} == {"missing_side"}
+    )
+
+
+def candidate_match(candidate: DiscoveryCandidate, *, side: str | None = None) -> dict:
     result = {
         "backend": candidate.channel.provider,
         "channel": candidate.channel.name,
         "model": candidate.model,
-        "side": candidate.side.value,
+        "side": candidate.side.value if candidate.side is not None else side,
         "wire_protocol": candidate.wire_protocol.value,
         "address": {
             f.name: getattr(candidate.address, f.name)
@@ -238,12 +252,9 @@ def _load_deployment(path: Path) -> Deployment:
                             side=None
                             if match["side"] == "not_applicable"
                             else match["side"],
-                            protocol="modbus_rtu"
-                            if match["wire_protocol"] == "rs485"
-                            else "hop"
-                            if match["address"]["scheme"]
-                            in {"hop_endpoint", "o30_hop_endpoint"}
-                            else None,
+                            protocol=_discovery_protocol(
+                                match["wire_protocol"], match["address"]["scheme"]
+                            ),
                             transport_kind=match["wire_protocol"],
                         ),
                     ),
@@ -445,6 +456,7 @@ def select_hands(
     config: DiscoveryConfig,
     *,
     single_namespace: str | None = None,
+    single_side: str | None = None,
     deployment: Deployment | None = None,
     parameters: Mapping[str, object] | None = None,
     namespace_prefix: str = "",
@@ -486,39 +498,39 @@ def select_hands(
             )
         if not report.candidates:
             raise NoHandFoundError(no_candidates_summary(report))
-        candidate = report.require_one()
+        candidate = report.require_one(allow_partial=single_side is not None)
         # SDK validates identity consistency and physical-side naming too.
         report.named_candidates()
+        caps = candidate_profile(candidate, side=single_side)
         selected = (
             SelectedHand(
                 HandBinding(
                     normalize_namespace(single_namespace, allow_root=True),
-                    candidate_match(candidate),
+                    candidate_match(candidate, side=single_side),
                     runtime_parameters(
                         candidate.model,
-                        candidate.side.value,
+                        caps.side.value,
                         parameters or {},
-                        capabilities=_candidate_profile(candidate),
+                        capabilities=caps,
                     ),
                 ),
                 candidate,
             ),
         )
     elif deployment is not None:
-        named = report.named_candidates()
+        candidates = list(report.named_candidates().values())
+        candidates.extend(c for c in report.partial_candidates if _missing_hop_side(c))
         selected_list = []
         for binding in deployment.hands:
             matches = [
                 candidate
-                for candidate in named.values()
-                if all(
-                    candidate_match(candidate).get(key) == value
-                    for key, value in binding.match.items()
-                )
+                for candidate in candidates
+                if binding.match.items()
+                <= candidate_match(candidate, side=binding.match["side"]).items()
             ]
             if len(matches) != 1:
                 raise ValidationError(
-                    f"binding {binding.namespace} matched {len(matches)} verified hands; "
+                    f"binding {binding.namespace} matched {len(matches)} hands; "
                     f"expected exactly one for match={binding.match!r}"
                 )
             selected_list.append(SelectedHand(binding, matches[0]))
@@ -543,7 +555,7 @@ def select_hands(
                         candidate.model,
                         candidate.side.value,
                         parameters or {},
-                        capabilities=_candidate_profile(candidate),
+                        capabilities=candidate_profile(candidate),
                     ),
                 ),
                 candidate,
@@ -600,14 +612,41 @@ def deployment_from_selection(
     return Deployment(narrowed, tuple(h.binding for h in selected), autostart)
 
 
-def _candidate_profile(candidate):
+def _discovery_protocol(wire: str, scheme: str) -> str:
+    if wire == "rs485":
+        return "modbus_rtu"
+    if scheme in {"hop_endpoint", "o30_hop_endpoint"}:
+        return "hop"
+    if scheme == "l30_z_node_id":
+        return "l30_z"
+    return "legacy"
+
+
+def candidate_profile(
+    candidate: DiscoveryCandidate, *, side: str | None = None
+) -> DeviceCapabilities:
+    """Resolve a missing side without replacing the SDK's pinned candidate."""
+    if candidate.status is DiscoveryStatus.PARTIAL:
+        if not _missing_hop_side(candidate) or side not in ("left", "right"):
+            raise IncompleteIdentityError(
+                "only HOP with missing_side can use an explicit left or right side"
+            )
+    elif side is not None and (
+        candidate.address.scheme not in {"hop_endpoint", "o30_hop_endpoint"}
+        or candidate.side.value != side
+        or (
+            candidate.reported_side is not None
+            and candidate.reported_side.value != side
+        )
+    ):
+        raise ValidationError("explicit discovery side requires matching HOP identity")
     return get_declared_capabilities(
         candidate.model,
-        side=None if candidate.side.value == "not_applicable" else candidate.side,
-        protocol="modbus_rtu"
-        if candidate.wire_protocol is TransportKind.RS485
-        else "hop"
-        if candidate.address.scheme in {"hop_endpoint", "o30_hop_endpoint"}
-        else "legacy",
+        side=None
+        if candidate.side is HandSide.NOT_APPLICABLE
+        else candidate.side or side,
+        protocol=_discovery_protocol(
+            candidate.wire_protocol.value, candidate.address.scheme
+        ),
         transport_kind=candidate.wire_protocol,
     )
