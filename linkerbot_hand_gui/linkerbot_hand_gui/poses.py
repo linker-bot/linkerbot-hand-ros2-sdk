@@ -50,24 +50,6 @@ _PRESETS: dict[str, dict[str, tuple[int, int]]] = {
         "pinky_root": (255, 15),
         "pinky_tip": (255, 9),
     },
-    "O20": {
-        "thumb_mcp": (49, 74),
-        "thumb_ip": (0, 150),
-        "thumb_roll": (0, 90),
-        "thumb_rotation": (37, 42),
-        "index_abd": (14, 0),
-        "index_mcp": (0, 142),
-        "index_pip": (0, 154),
-        "middle_abd": (2, 0),
-        "middle_mcp": (0, 166),
-        "middle_pip": (0, 143),
-        "ring_abd": (-9, 0),
-        "ring_mcp": (0, 170),
-        "ring_pip": (0, 150),
-        "pinky_abd": (-11, 0),
-        "pinky_mcp": (0, 169),
-        "pinky_dip": (0, 170),
-    },
     "L30": {
         "thumb_root": (0, 550),
         "thumb_tip": (0, 1200),
@@ -113,10 +95,18 @@ _PRESETS: dict[str, dict[str, tuple[int, int]]] = {
 }
 
 
+def dashboard_model(model: str) -> str:
+    """Dashboard shares O6 gestures and URDF with O6B, not device capabilities."""
+    return "O6" if model == "O6B" else model
+
+
 def pose_unavailable(description: dict) -> str:
     """Return the same rejection reason for the controls and the send path."""
     model = description["model"]
-    preset = _PRESETS.get(model)
+    # L30-Z has the same joint names, but its thumb ranges differ from L30-J.
+    if model == "L30" and description.get("protocol") == "l30_z":
+        return "缺少 L30-Z 预设"
+    preset = _PRESETS.get(dashboard_model(model))
     if not preset:
         return f"缺少 {model} 预设"
     joints = description["joints"]
@@ -131,6 +121,6 @@ def pose_values(description: dict, pose: str) -> list[int]:
         raise ValueError(reason)
     if pose not in ("open", "fist"):
         raise ValueError("未知的整手预设")
-    preset = _PRESETS[description["model"]]
+    preset = _PRESETS[dashboard_model(description["model"])]
     column = 0 if pose == "open" else 1
     return [preset[joint["name"]][column] for joint in description["joints"]]

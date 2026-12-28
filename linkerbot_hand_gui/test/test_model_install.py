@@ -213,10 +213,13 @@ def test_o30_urdf_joint_mismatch_is_rejected(o30_catalog):
     assert "URDF joints disagree" in description["reason"]
 
 
+@pytest.mark.parametrize("model,asset", [("L6", "l6"), ("O6B", "o6")])
 @pytest.mark.parametrize("include_decoder", [False, True])
-def test_existing_pose_binding_still_requires_valid_decoder(tmp_path, include_decoder):
+def test_existing_pose_binding_still_requires_valid_decoder(
+    tmp_path, model, asset, include_decoder
+):
     names = ("thumb_flex", "thumb_abd", "index", "middle", "ring", "pinky")
-    urdf = '<robot name="l6"><link name="base"/>'
+    urdf = f'<robot name="{asset}"><link name="base"/>'
     for name in names:
         urdf += (
             f'<link name="{name}"/>'
@@ -230,15 +233,16 @@ def test_existing_pose_binding_still_requires_valid_decoder(tmp_path, include_de
     decoder = json.dumps(
         {"convention": "linear-fit-v0", "channels": ["{S}h_" + n for n in names]}
     )
-    catalog = model_catalog(tmp_path, "l6", urdf, decoder if include_decoder else None)
+    catalog = model_catalog(tmp_path, asset, urdf, decoder if include_decoder else None)
     description = catalog.describe(
         {
-            "model": "L6",
+            "model": model,
             "side": "left",
             "joints": [{"name": n} for n in names],
         }
     )
     assert description["available"] is include_decoder
+    assert description["asset"] == asset
     if include_decoder:
         assert [item["joint"] for item in description["binding"]] == [
             "lh_" + n for n in names

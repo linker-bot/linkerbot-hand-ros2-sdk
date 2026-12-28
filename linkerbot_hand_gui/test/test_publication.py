@@ -170,7 +170,7 @@ def test_selection_before_detail_capture_resets_history_when_returning(rig):
     assert returned["history_reset"] and len(returned["history"]) == 1
 
 
-def test_cached_metadata_does_not_freeze_age_validity_or_lease(rig):
+def test_stale_feedback_blocks_live_edits_without_resetting_displayed_target(rig):
     store, publication, owner, _other = rig
     store.operate(owner, request(store.devices["left"]))
     initial = receive(publication, publication.capture(), owner)[0]
@@ -180,7 +180,32 @@ def test_cached_metadata_does_not_freeze_age_validity_or_lease(rig):
     assert "description" not in later
     assert later["streams"]["angles"]["stale"]
     assert later["streams"]["angles"]["age_s"] == pytest.approx(0.6)
-    assert not later["ready"] and later["target"] is None
+    assert not later["ready"] and not later["manual_ready"]
+    assert later["target"] == initial["target"]
+
+
+def test_target_privacy_and_control_handoff_when_polling_is_off(rig):
+    store, publication, owner, other = rig
+    device = store.devices["left"]
+    device.connection["angles_hz"] = 0
+    store.operate(owner, request(device, value=124))
+    assert receive(publication, publication.capture(), other)[0]["busy"]
+    store.clock = lambda: 3.1
+    frame = publication.capture()
+    own = receive(publication, frame, owner)[0]
+    foreign = receive(publication, frame, other)[0]
+    assert not own["ready"] and own["manual_ready"]
+    assert own["target"] == [124, 20, 30, 40, 50, 60]
+    assert foreign["target"] is None and not foreign["busy"]
+    device.interfaces["services"] = ["get_angles"]
+    device.client.request_service = lambda name: {
+        "success": name == "get_angles",
+        "raw": [122, 20, 30, 40, 50, 60],
+    }
+    store.operate(other, request(device, index=1, value=125))
+    assert device.client.calls[-1] == [122, 125, 30, 40, 50, 60]
+    after = receive(publication, publication.capture(), owner)[0]
+    assert after["busy"] and after["target"] is None
 
 
 async def test_one_producer_serves_waiters_and_idles_after_last_viewer(rig):

@@ -62,6 +62,7 @@ def test_force_stream_validates_hash_or_humble_capability_revision(
         node_namespace="/",
         node_name="hand",
         topic_type="linkerbot_hand_msgs/msg/HandForceField",
+        endpoint_gid=b"driver",
     )
     if endpoint_hash is not None:
         endpoint.topic_type_hash = endpoint_hash
@@ -92,6 +93,57 @@ def test_force_stream_validates_hash_or_humble_capability_revision(
     RosBridge._refresh_force_streams(bridge, "/hand", binding, {})
     assert not binding.force_subscriptions
     assert destroyed == list(subscriptions.values())
+
+
+@pytest.mark.parametrize("change", ["foreign", "duplicate", "replacement", "removed"])
+def test_force_samples_belong_to_one_current_publisher(change):
+    store = StateStore()
+    device = store.add("/hand", None)
+    device.description = {"connection_generation": "2", "joints": [{"name": "thumb"}]}
+    binding = Binding("test", None)
+    binding.state_source_floor = 100
+    endpoint = SimpleNamespace(
+        node_namespace="/",
+        node_name="hand",
+        topic_type="linkerbot_hand_msgs/msg/HandForceField",
+        endpoint_gid=b"driver",
+    )
+    publishers = [endpoint]
+    graph = {"/hand/state/force_fn"}
+    bridge = SimpleNamespace(
+        bindings={"/hand": binding},
+        store=store,
+        force_type_hashes={},
+        get_publishers_info_by_topic=lambda topic: publishers,
+        create_subscription=lambda kind, topic, callback, qos: callback,
+        destroy_subscription=lambda subscription: None,
+        get_logger=lambda: SimpleNamespace(warning=lambda text: None),
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0)),
+    )
+    bridge._receiver = lambda *args: RosBridge._receiver(bridge, *args)
+    RosBridge._refresh_force_streams(bridge, "/hand", binding, graph)
+    receive = binding.force_subscriptions["force_fn"]
+    receive(HandForceField(), {"source_timestamp": 101, "publisher_gid": b"driver"})
+    first = device.samples["force_fn"]
+    if change == "foreign":
+        receive(HandForceField(), {"source_timestamp": 102, "publisher_gid": b"other"})
+        assert device.samples["force_fn"] is first
+        return
+    if change == "duplicate":
+        publishers.append(
+            SimpleNamespace(**{**vars(endpoint), "endpoint_gid": b"other"})
+        )
+    elif change == "replacement":
+        endpoint.endpoint_gid = b"other"
+    else:
+        publishers.clear()
+    RosBridge._refresh_force_streams(bridge, "/hand", binding, graph)
+    assert ("force_fn" in binding.force_subscriptions) == (change == "replacement")
+    receive(HandForceField(), {"source_timestamp": 103, "publisher_gid": b"driver"})
+    assert "force_fn" not in device.samples
+    if change == "replacement":
+        receive(HandForceField(), {"source_timestamp": 104, "publisher_gid": b"other"})
+        assert device.samples["force_fn"] is not first
 
 
 @pytest.mark.parametrize(
@@ -152,6 +204,7 @@ def test_temporary_graph_absence_preserves_identity_only_for_the_same_publisher(
         get_publishers_info_by_topic=lambda _: [endpoint],
         _read_parameters=lambda *_: None,
         _refresh_identity=lambda *_: None,
+        _refresh_initial_angles=lambda *_: None,
         _refresh_interfaces=lambda *_: None,
         _expire_operations=lambda *_: None,
         _refresh_force_streams=lambda *_: None,
@@ -240,6 +293,7 @@ class TestDriver(LifecycleNode):
         )
         if model == "o30":
             self.declare_parameter("angle_echo_test", False)
+            self.declare_parameter("angle_echo_renew", "")
             self.declare_parameter("command_rate_hz", 250.0)
         self.timer = self.create_timer(0.02, self.publish)
         if model == "l6":
@@ -395,9 +449,11 @@ async def test_ros_graph_websocket_command_tactile_and_cleanup(
                 "angle_echo_configurable"
             )
         )
-        await asyncio.to_thread(right_binding.client.set_angle_echo, True)
+        await asyncio.to_thread(right_binding.client.set_angle_echo, True, "lease")
         assert drivers[1].get_parameter("angle_echo_test").value is True
-        await asyncio.to_thread(right_binding.client.set_angle_echo, False)
+        assert drivers[1].get_parameter("angle_echo_renew").value == "lease"
+        await asyncio.to_thread(right_binding.client.set_angle_echo, False, "lease")
+        await asyncio.to_thread(right_binding.client.set_angle_echo, None, "lease")
         assert drivers[1].get_parameter("angle_echo_test").value is False
         binding = runtime.node.bindings["/web_left/hand"]
         await wait_for(
@@ -795,7 +851,7 @@ async def test_foreign_publishers_invalidate_feedback_and_acknowledgements():
         context.try_shutdown()
 
 
-@pytest.mark.parametrize("model", ["O30", "A30"])
+@pytest.mark.parametrize("model", ["O30", "A30", "O6B"])
 async def test_first_sensor_query_preserves_the_web_session(model):
     from linkerbot_hand import SUPPORTED_MODELS
 
@@ -1233,7 +1289,7 @@ def test_queued_old_state_cannot_become_ready_under_a_new_connection(
     assert store.snapshot("observer")[0]["ready"]
 
 
-def identity_rig():
+def pending_service():
     from concurrent.futures import Future
 
     class Client:
@@ -1251,14 +1307,139 @@ def identity_rig():
         def remove_pending_request(self, future):
             self.removed.append(future)
 
+    return Client()
+
+
+def identity_rig():
     store = StateStore()
     device = store.add("/hand", None)
     device.description = {"connection_generation": "1"}
     device.interfaces = {"services": ["get_device_info"]}
     binding = Binding("driver", None)
-    binding.identity_client = Client()
+    binding.identity_client = pending_service()
     bridge = SimpleNamespace(store=store, bindings={"/hand": binding})
     return bridge, binding, device
+
+
+def initial_angles_rig():
+    from unittest.mock import Mock
+
+    store = StateStore()
+    client = SimpleNamespace(
+        is_ready=lambda: True,
+        set_angles=Mock(return_value=SimpleNamespace(client_id=5, user_sequence=1)),
+    )
+    device = store.add("/hand", client)
+    bounds = {"minimum": 0, "maximum": 255, "integer_only": True}
+    store.description(
+        device.name,
+        {
+            "verified": True,
+            "connection_generation": "1",
+            "joints": [{"raw_angle_range": bounds} for _ in range(2)],
+        },
+    )
+    device.connection["angles_hz"] = 0.0
+    device.interfaces = {"services": ["get_angles"]}
+    binding = Binding("driver", client)
+    binding.state_generation = 1
+    service = binding.operation_clients["get_angles"] = pending_service()
+    bridge = SimpleNamespace(store=store, bindings={device.name: binding})
+    return bridge, binding, device, service
+
+
+def angle_reply(values=(20.0, 40.0), success=True):
+    from linkerbot_hand_msgs.srv import GetRawValues
+
+    return GetRawValues.Response(success=success, raw=list(values))
+
+
+def test_initial_angles_are_read_once_and_do_not_fake_a_topic_sample():
+    bridge, binding, device, service = initial_angles_rig()
+    device.description["verified"] = False
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    assert not service.calls
+    device.description["verified"] = True
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    service.calls[0].set_result(angle_reply())
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    assert len(service.calls) == 1
+    view = bridge.store.snapshot("observer")[0]
+    assert view["initial_angles"] == [20, 40]
+    assert "angles" not in view["streams"] and not view["history"]
+    assert not view["ready"] and view["manual_ready"]
+    device.client.set_angles.assert_not_called()
+    bridge.store.operate(
+        bridge.store.open_session(),
+        {
+            "device": device.name,
+            "request_id": 1,
+            "action": "angle",
+            "epoch": view["epoch"],
+            "generation": view["generation"],
+            "index": 0,
+            "value": 85,
+        },
+    )
+    device.client.set_angles.assert_called_once_with([85, 40])
+
+
+@pytest.mark.parametrize("failure", ["error", "rejected", "range", "short"])
+def test_failed_initial_angles_never_seed_a_partial_target_or_retry(failure):
+    bridge, binding, device, service = initial_angles_rig()
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    first = service.calls[0]
+    if failure == "error":
+        first.set_exception(RuntimeError("unavailable"))
+    elif failure == "rejected":
+        first.set_result(angle_reply(success=False))
+    elif failure == "range":
+        first.set_result(angle_reply((20.0, 256.0)))
+    else:
+        first.set_result(angle_reply((20.0,)))
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    assert len(service.calls) == 1
+    view = bridge.store.snapshot("observer")[0]
+    assert view["initial_angles"] is None and "angles" not in view["streams"]
+
+
+def test_initial_angle_request_is_bound_to_its_connection():
+    bridge, binding, device, service = initial_angles_rig()
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    first = service.calls[0]
+    first.set_running_or_notify_cancel()
+    bridge.store.description(
+        device.name, dict(device.description, connection_generation="2")
+    )
+    device.interfaces = {"services": ["get_angles"]}
+    binding.state_generation = 2
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    first.set_result(angle_reply())
+    assert bridge.store.snapshot("observer")[0]["initial_angles"] is None
+    assert len(service.calls) == 2
+    service.calls[1].set_result(angle_reply((15.0, 25.0)))
+    assert bridge.store.snapshot("observer")[0]["initial_angles"] == [15, 25]
+
+
+@pytest.mark.parametrize("already_received", [True, False])
+def test_live_angles_take_precedence_over_startup_service(already_received):
+    bridge, binding, device, service = initial_angles_rig()
+    if not already_received:
+        RosBridge._refresh_initial_angles(bridge, device.name, binding)
+        service.calls[0].set_running_or_notify_cancel()
+    bridge.store.update(
+        device.name,
+        "angles",
+        {"raw": [11, 22], "meta": {"sequence": "1", "connection_generation": "1"}},
+    )
+    if not already_received:
+        service.calls[0].set_result(angle_reply())
+    RosBridge._refresh_initial_angles(bridge, device.name, binding)
+    assert len(service.calls) == (0 if already_received else 1)
+    view = bridge.store.snapshot("observer")[0]
+    assert view["streams"]["angles"]["data"]["raw"] == [11, 22]
+    assert view["initial_angles"] is None
 
 
 def identity_reply(serial="current"):
@@ -1323,7 +1504,9 @@ def test_old_identity_reply_cannot_complete_or_overwrite_a_new_generation():
 
 
 @pytest.mark.parametrize("failure", ["cancel", "exception", "response"])
-def test_failed_identity_request_remains_retryable(failure):
+def test_failed_identity_request_remains_retryable(monkeypatch, failure):
+    now = [10.0]
+    monkeypatch.setattr("linkerbot_hand_gui.ros_bridge.time.monotonic", lambda: now[0])
     bridge, binding, device = identity_rig()
     RosBridge._refresh_identity(bridge, "/hand", binding)
     future = binding.identity_future
@@ -1337,8 +1520,71 @@ def test_failed_identity_request_remains_retryable(failure):
         future.set_result(response)
     assert binding.identity_generation is None and binding.identity_future is None
     assert "device_info" not in device.samples
+    now[0] += 0.5
+    RosBridge._refresh_identity(bridge, "/hand", binding)
+    assert len(binding.identity_client.calls) == 1
+    now[0] += 0.5
     RosBridge._refresh_identity(bridge, "/hand", binding)
     assert len(binding.identity_client.calls) == 2
+
+
+@pytest.mark.parametrize("failure", ["service_is_ready", "call_async"])
+def test_refresh_failure_is_confined_to_its_binding(monkeypatch, failure):
+    now = [10.0]
+    monkeypatch.setattr("linkerbot_hand_gui.ros_bridge.time.monotonic", lambda: now[0])
+    bridge, binding, device = identity_rig()
+    binding.parameter_list = pending_service()
+    failed = []
+
+    def fail(*_):
+        failed.append(now[0])
+        raise RuntimeError("driver went away")
+
+    setattr(binding.identity_client, failure, fail)
+    setattr(binding.parameter_list, failure, fail)
+    other = bridge.store.add("/other", None)
+    other.description = {"connection_generation": "1"}
+    other.interfaces = device.interfaces
+    second = bridge.bindings["/other"] = Binding("other", None)
+    second.identity_client = pending_service()
+    second.parameter_list = pending_service()
+    for root, current in bridge.bindings.items():
+        RosBridge._read_parameters(bridge, root, current)
+        RosBridge._refresh_identity(bridge, root, current)
+    assert binding.pending is binding.identity_future is None
+    second.identity_future.set_result(identity_reply("online"))
+    second.pending.set_result(
+        SimpleNamespace(result=SimpleNamespace(names=["angles_hz"]))
+    )
+    assert other.samples["device_info"].payload["serial_number"] == "online"
+    assert second.declared_parameters == {"angles_hz"}
+    for step in range(1, 96):
+        now[0] = 10 + step / 2
+        RosBridge._read_parameters(bridge, "/hand", binding)
+        RosBridge._refresh_identity(bridge, "/hand", binding)
+    # Fast failures do not spin at refresh_graph's 0.5 s cadence.
+    assert failed == [10, 10, 11, 12, 13, 16, 17, 24, 25, 40, 41, 56, 57]
+    device.description["connection_generation"] = "2"
+    RosBridge._refresh_identity(bridge, "/hand", binding)
+    assert failed[-1] == 57.5
+
+
+def test_failed_parameter_reads_back_off_and_recover_normal_interval(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr("linkerbot_hand_gui.ros_bridge.time.monotonic", lambda: now[0])
+    bridge, binding, _ = identity_rig()
+    binding.declared_parameters = frozenset()
+    client = binding.parameters = pending_service()
+    for step in range(17):
+        now[0] = 10 + step / 2
+        RosBridge._read_parameters(bridge, "/hand", binding)
+        if binding.pending is not None:
+            if step < 12:
+                binding.pending.set_exception(RuntimeError("failed"))
+            else:
+                binding.pending.set_result(SimpleNamespace(values=[]))
+    # t=0, 2, 6, 8 seconds; success restores the normal 2 s interval.
+    assert len(client.calls) == 4 and binding.pending is None
 
 
 def test_identity_cleanup_detaches_future_before_cancelling_and_ignores_late_reply():

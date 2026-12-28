@@ -113,6 +113,31 @@ def test_forced_edit_uses_the_whole_target_and_never_falls_back(rig):
     assert len(forced) == 2
 
 
+@pytest.mark.parametrize("change", ["controller", "session"])
+def test_command_rechecks_device_and_session_after_topic_discovery(rig, change):
+    store, device, client, session, _ = rig
+    bounds = [{"minimum": 1, "maximum": 250, "integer_only": True}] * 6
+    device.interfaces = {"writers": {"speeds": bounds}}
+
+    def discover(semantic):
+        assert semantic == "speeds"
+        if change == "controller":
+            store.description(
+                device.name, dict(description(), connection_generation="2")
+            )
+        else:
+            store.close_session(session)
+        return True
+
+    client.is_ready = discover
+    client.set_speeds = client.set_angles
+    with pytest.raises(RequestError, match="变化"):
+        store.operate(
+            session, request(device, action="command", name="speeds", values=[4] * 6)
+        )
+    assert client.calls == []
+
+
 def test_manual_service_and_topic_use_their_own_declared_ranges(rig):
     store, device, client, session, _ = rig
     bounds = [{"minimum": 1, "maximum": 20, "integer_only": True}]
@@ -484,7 +509,7 @@ def test_sequential_edits_do_not_require_a_minimum_interval(rig):
     assert client.calls == [[101, 20, 30, 40, 50, 60], [101, 20, 103, 40, 50, 60]]
 
 
-def test_lease_preserves_only_accepted_targets_then_expires(rig):
+def test_feedback_after_lease_expiry_cannot_overwrite_a_target(rig):
     store, device, client, session, now = rig
     store.operate(session, request(device, 1, value=101))
     now[0] += 0.1
@@ -492,8 +517,140 @@ def test_lease_preserves_only_accepted_targets_then_expires(rig):
     assert client.calls[-1] == [101, 20, 103, 40, 50, 60]
     now[0] += 3.1
     store.update(device.name, "angles", angles(2))
+    assert store.snapshot(session)[0]["target"] == client.calls[-1]
     store.operate(session, request(device, 3, index=2, value=104))
-    assert client.calls[-1] == [10, 20, 104, 40, 50, 60]
+    assert client.calls[-1] == [101, 20, 104, 40, 50, 60]
+
+
+def test_manual_edits_without_polling_keep_the_complete_target_but_not_echo(rig):
+    store, device, client, session, now = rig
+    device.connection.update(angles_hz=0, angle_echo_configurable=True)
+    device.interfaces = {"services": ["force_set_angles"]}
+    forced = []
+
+    def force(values):
+        forced.append(list(values))
+        return SimpleNamespace(client_id=client.client_id, user_sequence=2)
+
+    client.force_set_angles = force
+    client.set_angle_echo = lambda _: pytest.fail("echo requires fresh feedback")
+    now[0] += 10
+    view = store.snapshot(session)[0]
+    assert not view["ready"] and view["manual_ready"]
+    assert view["streams"]["angles"]["stale"]
+    with pytest.raises(RequestError):
+        store.operate(session, request(device, action="angle_echo_test", enabled=True))
+    store.operate(session, request(device, 2, value=101))
+    now[0] += 3.1
+    store.operate(session, request(device, 3, action="force_angle", index=2, value=103))
+    assert client.calls == [[101, 20, 30, 40, 50, 60]]
+    assert forced == [[101, 20, 103, 40, 50, 60]]
+    assert store.snapshot(session)[0]["target"] == forced[0]
+
+
+@pytest.mark.parametrize("change", ["pause", "release", "takeover", "disconnect"])
+def test_stopped_polling_refreshes_one_full_pose_on_control_change(rig, change):
+    store, device, client, session, now = rig
+    device.connection["angles_hz"] = 0
+    device.interfaces["services"] = ["get_angles"]
+    reads = []
+    client.request_service = lambda name: (
+        reads.append(name) or {"success": True, "raw": [150, 109, 80, 90, 100, 110]}
+    )
+    store.operate(session, request(device, value=150))
+    if change == "pause":
+        store.operate(session, request(device, 2, action="pause"))
+        store.operate(session, request(device, 3, action="resume"))
+    elif change == "release":
+        store.operate(session, request(device, 2, action="release"))
+    else:
+        if change == "disconnect":
+            store.close_session(session)
+        now[0] += 4
+        session = store.open_session()
+    store.operate(session, request(device, 4, index=1, value=140))
+    assert client.calls[-1] == [150, 140, 80, 90, 100, 110]
+    store.operate(session, request(device, 5, index=2, value=75))
+    assert client.calls[-1] == [150, 140, 75, 90, 100, 110]
+    assert reads == ["get_angles"]
+    assert device.samples["angles"].payload == angles()
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "service", "partial", "reconnect", "close", "error"]
+)
+def test_stopped_polling_never_falls_back_to_history_on_failed_refresh(rig, failure):
+    store, device, client, session, _ = rig
+    device.connection["angles_hz"] = 0
+    if failure != "missing":
+        device.interfaces["services"] = ["get_angles"]
+    store.operate(session, request(device, value=150))
+    store.operate(session, request(device, 2, action="release"))
+
+    def read(name):
+        assert name == "get_angles" and failure != "missing"
+        if failure == "reconnect":
+            store.description(
+                device.name, dict(description(), connection_generation="2")
+            )
+        if failure == "close":
+            store.close_session(session)
+        if failure == "error":
+            raise RuntimeError("timeout")
+        return {
+            "success": failure != "service",
+            "raw": [150] * (5 if failure == "partial" else 6),
+        }
+
+    client.request_service = read
+    with pytest.raises(RequestError):
+        store.operate(session, request(device, 3, index=1, value=140))
+    assert len(client.calls) == 1
+
+
+@pytest.mark.parametrize("change", ["unknown_rate", "uncertain", "inactive"])
+def test_stale_angles_require_confirmed_polling_off_and_active_driver(rig, change):
+    store, device, client, session, now = rig
+    now[0] += 10
+    if change != "unknown_rate":
+        device.connection["angles_hz"] = 0
+    if change == "uncertain":
+        device.connection["polling_uncertain"] = True
+    if change == "inactive":
+        client.ready = False
+    assert not store.snapshot(session)[0]["manual_ready"]
+    with pytest.raises(RequestError):
+        store.operate(session, request(device))
+    assert not client.calls
+
+
+def test_no_polling_after_reconnect_requires_a_complete_new_baseline(rig):
+    store, device, client, session, _ = rig
+    device.connection["angles_hz"] = 0
+    store.operate(session, request(device, value=101))
+    store.description(device.name, dict(description(), connection_generation="2"))
+    store.update(device.name, "angles", angles(2, generation=1))
+    # Neither the previous hand's target nor its feedback can fill other axes.
+    with pytest.raises(RequestError, match="请先开启角度查询或选择整手预设$"):
+        store.operate(session, request(device, 2, index=1))
+    assert len(client.calls) == 1
+    pose = request(device, 3, pose="open")
+    del pose["index"], pose["value"]
+    store.operate(session, pose)
+    store.operate(session, request(device, 4, index=1, value=78))
+    assert client.calls[1:] == [[255] * 6, [255, 78, 255, 255, 255, 255]]
+
+
+def test_hand_without_presets_requires_fresh_feedback_after_reconnect(rig):
+    store, device, client, session, _ = rig
+    store.description(
+        device.name,
+        dict(description(), model="A30", protocol="hop", connection_generation="2"),
+    )
+    device.connection["angles_hz"] = 0
+    with pytest.raises(RequestError, match="尚无完整角度，请先开启角度查询$"):
+        store.operate(session, request(device))
+    assert not client.calls
 
 
 def test_two_browser_sessions_cannot_interleave_targets(rig):
@@ -802,7 +959,7 @@ def test_query_switches_preserve_history_and_require_new_angle_feedback(rig):
         request(device, action="polling", angles_enabled=False, force_enabled=False),
     )
     view = store.snapshot(session)[0]
-    assert not view["ready"]
+    assert not view["ready"] and view["manual_ready"]
     assert view["streams"]["tactile"]["query_disabled"]
     assert view["streams"]["tactile"]["stale"]
     assert view["streams"]["angles"]["query_disabled"]
@@ -817,11 +974,49 @@ def test_query_switches_preserve_history_and_require_new_angle_feedback(rig):
             force_enabled=True,
         ),
     )
-    assert not store.snapshot(session)[0]["ready"]
+    resumed = store.snapshot(session)[0]
+    assert not resumed["ready"] and not resumed["manual_ready"]
+    assert resumed["streams"]["angles"]["stale"]
     store.update(device.name, "angles", angles(sequence=2))
     assert store.snapshot(session)[0]["ready"]
     assert calls == [(False, False), (True, True)]
     assert client.calls == []
+
+
+def test_tactile_toggle_and_angle_restart_preserve_targets_without_replay(rig):
+    store, device, client, session, _ = rig
+    device.connection.update(angles_hz=50, force_hz=30, polling_configurable=True)
+    client.set_polling = lambda angles, force: {
+        "angles_hz": 50 if angles else 0,
+        "force_hz": 30 if force else 0,
+    }
+
+    def change(request_id, enabled):
+        store.operate(
+            session,
+            request(
+                device,
+                request_id,
+                action="polling",
+                angles_enabled=enabled,
+                force_enabled=False,
+            ),
+        )
+        return store.snapshot(session)[0]
+
+    target = store.operate(session, request(device, value=101))["values"]
+    tactile_off = change(2, True)
+    assert tactile_off["ready"] and not tactile_off["streams"]["angles"]["stale"]
+    assert tactile_off["target"] == target
+    assert change(3, False)["target"] == target
+    resumed = change(4, True)
+    assert resumed["target"] == target
+    with pytest.raises(RequestError):
+        store.operate(session, request(device, 5, index=2))
+    store.update(device.name, "angles", angles(2))
+    assert store.snapshot(session)[0]["manual_ready"]
+    store.operate(session, request(device, 6, index=2, value=103))
+    assert client.calls == [[101, 20, 30, 40, 50, 60], [101, 20, 103, 40, 50, 60]]
 
 
 def test_query_switch_validates_ownership_and_types(rig):
@@ -1017,7 +1212,7 @@ def test_echo_test_is_explicit_exclusive_and_does_not_submit_browser_angles(rig)
     store, device, client, session, _now = rig
     device.connection["angle_echo_configurable"] = True
     calls = []
-    client.set_angle_echo = lambda enabled: (
+    client.set_angle_echo = lambda enabled, lease: (
         calls.append(enabled) or {"angle_echo_test": enabled}
     )
     store.operate(session, request(device, action="angle_echo_test", enabled=True))
@@ -1035,6 +1230,134 @@ def test_echo_test_is_explicit_exclusive_and_does_not_submit_browser_angles(rig)
     )
     assert calls == [True, False]
     assert not client.calls
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "ros_stop",
+        "released",
+        "expired",
+        "old_start",
+        "other",
+        "during_renewal",
+        "legacy",
+    ],
+)
+def test_old_heartbeats_cannot_start_or_take_over_echo(rig, fault):
+    store, device, client, session, now = rig
+    device.connection["angle_echo_configurable"] = True
+    calls = []
+
+    def echo(enabled, lease):
+        assert lease
+        calls.append((enabled, lease))
+        if fault == "during_renewal" and len(calls) == 3:
+            device.connection["angle_echo_test"] = False
+            store._release(device)
+        return {"angle_echo_test": enabled is not False}
+
+    client.set_angle_echo = echo
+    store.operate(session, request(device, action="angle_echo_test", enabled=True))
+    store.operate(
+        session, request(device, 2, action="angle_echo_test", enabled=True, renew=1)
+    )
+    assert calls == [(True, device.echo_lease), (None, device.echo_lease)]
+    kwargs = {"renew": 1}
+    if fault in ("ros_stop", "legacy"):
+        device.connection["angle_echo_test"] = False
+        store._release(device)
+        if fault == "legacy":
+            kwargs.clear()
+    if fault == "released":
+        store.operate(session, request(device, 3, action="release"))
+    if fault == "expired":
+        now[0] += 6
+        store.update(device.name, "angles", angles(2))
+    if fault == "other":
+        session = store.open_session()
+    if fault == "old_start":
+        store.operate(
+            session, request(device, 3, action="angle_echo_test", enabled=False)
+        )
+        store.operate(
+            session, request(device, 4, action="angle_echo_test", enabled=True, renew=0)
+        )
+        assert calls[-1][1] != calls[0][1]
+    before = len(calls)
+    with pytest.raises(RequestError):
+        store.operate(
+            session,
+            request(device, 5, action="angle_echo_test", enabled=True, **kwargs),
+        )
+    if fault == "during_renewal":
+        assert not device.connection["angle_echo_test"] and not device.echo_lease
+        assert calls[-1][0] is None
+    else:
+        assert len(calls) == before
+
+
+def test_echo_readiness_never_holds_registry_and_rechecks_session(rig):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    store, device, client, session, _ = rig
+    device.connection["angle_echo_configurable"] = True
+    entered, release = Event(), Event()
+
+    def slow_ready():
+        entered.set()
+        assert release.wait(3)
+        return True
+
+    client.is_ready = slow_ready
+    client.set_angle_echo = lambda *_: pytest.fail("session already closed")
+    with ThreadPoolExecutor(2) as executor:
+        attempt = executor.submit(
+            store.operate,
+            session,
+            request(device, action="angle_echo_test", enabled=True),
+        )
+        try:
+            assert entered.wait(2)
+            executor.submit(store.close_session, session).result(timeout=1)
+        finally:
+            release.set()
+        with pytest.raises(RequestError):
+            attempt.result(timeout=1)
+
+
+def test_each_device_accepts_only_its_own_echo_start_id(rig):
+    store, left, _, session, _ = rig
+    right = store.add("/right/hand", Client())
+    store.description(right.name, dict(description(), side="right"))
+    store.update(right.name, "angles", angles())
+    calls = []
+    for number, device in enumerate((left, right), 1):
+        device.connection["angle_echo_configurable"] = True
+        device.client.set_angle_echo = lambda enabled, lease: (
+            calls.append((enabled, lease)) or {"angle_echo_test": True}
+        )
+        store.operate(
+            session,
+            request(device, number, action="angle_echo_test", enabled=True, renew=0),
+        )
+    with pytest.raises(RequestError):
+        store.operate(
+            session, request(left, 3, action="angle_echo_test", enabled=True, renew=2)
+        )
+    store.operate(
+        session, request(left, 4, action="angle_echo_test", enabled=True, renew=1)
+    )
+    store.operate(
+        session, request(right, 5, action="angle_echo_test", enabled=True, renew=2)
+    )
+    assert calls == [
+        (True, left.echo_lease),
+        (True, right.echo_lease),
+        (None, left.echo_lease),
+        (None, right.echo_lease),
+    ]
 
 
 def test_layout_change_preserves_only_identity_for_the_matching_generation(rig):

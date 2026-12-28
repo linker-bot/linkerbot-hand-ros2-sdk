@@ -85,9 +85,9 @@ class Frame:
             if viewer.metadata.get(name) != device.metadata.version:
                 body += "," + device.metadata.encoded
                 viewer.metadata[name] = device.metadata.version
-            owner, target = self.controls[name]
+            lease, owner, target = self.controls[name]
             body += ',"busy":' + (
-                "true" if owner is not None and owner != session else "false"
+                "true" if lease is not None and lease != session else "false"
             )
             body += ',"target":' + (
                 encode(target) if owner == session and target is not None else "null"
