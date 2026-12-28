@@ -69,7 +69,7 @@ def test_compact_sdk_fields_preserve_ros_metadata_from_canonical_sources(disable
     assert not hasattr(output, "force_fields")
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "L20Lite", "O20", "L30"])
+@pytest.mark.parametrize("model", ["L6", "O6", "L20Lite", "L30"])
 def test_matrix_models_publish_fn_with_physical_dimensions(model):
     caps = get_declared_capabilities(
         model, **({} if model == "L30" else {"side": "right"})

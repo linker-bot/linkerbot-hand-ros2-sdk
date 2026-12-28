@@ -27,11 +27,16 @@ def build_diagnostic_status(
     health: HealthStatus,
     verbose: bool = False,
     driver_metrics=None,
+    generation_base: int = 0,
 ) -> DiagnosticStatus:
     """Default to current health and active rates; full counters are opt-in."""
     if verbose:
         status = _build_verbose_status(
-            node_name=node_name, model=model, active=active, health=health
+            node_name=node_name,
+            model=model,
+            active=active,
+            health=health,
+            generation_base=generation_base,
         )
     else:
         level, message = _level_and_message(active=active, health=health)
@@ -109,6 +114,7 @@ def _build_verbose_status(
     model: str,
     active: bool,
     health: HealthStatus,
+    generation_base: int,
 ) -> DiagnosticStatus:
     """Build one diagnostic status using only the cached health contract."""
 
@@ -124,7 +130,7 @@ def _build_verbose_status(
         _value("connected", health.connected),
         _value("polling_active", health.polling_active),
         _value("identity_verified", health.identity_verified),
-        _value("connection_generation", health.connection_generation),
+        _value("connection_generation", generation_base + health.connection_generation),
         _value("reconnect_count", health.reconnect_count),
         _value("consecutive_errors", health.consecutive_errors),
         _value("pending_commands", health.pending_commands),
@@ -200,7 +206,12 @@ def _build_verbose_status(
                 _value(f"{prefix}_valid", age.valid),
                 _value(f"{prefix}_stale", age.stale),
                 _value(f"{prefix}_sequence", age.sequence),
-                _value(f"{prefix}_generation", age.connection_generation),
+                _value(
+                    f"{prefix}_generation",
+                    generation_base + age.connection_generation
+                    if age.connection_generation
+                    else 0,
+                ),
                 _value(f"{prefix}_origin", age.origin.value),
             )
         )

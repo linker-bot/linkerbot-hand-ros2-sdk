@@ -1,6 +1,6 @@
 """Fixtures built through the SDK's real cache-to-public projection boundary."""
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from types import SimpleNamespace
 
 from linkerbot_hand import (
@@ -57,8 +57,16 @@ def sensor_sample(
         field_descriptors=descriptors,
         total_data_length=len(raw),
     )
+    # SDK 1.x retains the original wire bytes; 2.x keeps only decoded fields.
+    wire = (
+        {"raw_data": raw}
+        if any(field.name == "raw_data" for field in fields(TactileSensorSample))
+        else {}
+    )
     return TactileSensorSample(
-        metadata, raw, decode_tactile_fields(descriptors, raw) if descriptors else ()
+        metadata=metadata,
+        fields=decode_tactile_fields(descriptors, raw) if descriptors else (),
+        **wire,
     )
 
 
@@ -83,9 +91,8 @@ def build_force(
     return caps, project_force(native)
 
 
-def o30_force(sequence=1, missing=()):
-    caps = get_declared_capabilities("O30", side="left")
-    sensors = tuple(
+def o30_sensors(missing=()):
+    return tuple(
         sensor_sample(
             name,
             index,
@@ -97,7 +104,11 @@ def o30_force(sequence=1, missing=()):
         )
         for index, name in enumerate(("thumb", "index", "middle", "ring", "pinky"), 1)
     )
-    return build_force(caps, sensors=sensors, sequence=sequence)
+
+
+def o30_force(sequence=1, missing=()):
+    caps = get_declared_capabilities("O30", side="left")
+    return build_force(caps, sensors=o30_sensors(missing), sequence=sequence)
 
 
 def snapshot(caps, **values):

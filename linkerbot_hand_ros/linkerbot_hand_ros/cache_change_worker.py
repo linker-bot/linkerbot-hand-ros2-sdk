@@ -124,12 +124,24 @@ class CacheChangeWorker:
                 )
                 next_refresh_at += periods * period_s
                 continue
-            changed = self._wait_for_change(min(_MAX_WAIT_S, remaining))
+            timeout = min(_MAX_WAIT_S, remaining)
+            wait_until = time.monotonic() + timeout
+            changed = self._wait_for_change(timeout)
             completed_at = time.monotonic()
             if changed:
                 next_refresh_at = completed_at + period_s
                 continue
             if completed_at + 1e-12 < next_refresh_at:
+                # A disconnected SDK can return immediately without a new
+                # revision. Sleep only the unused part of this wait; rate
+                # changes and shutdown still interrupt it.
+                if completed_at < wait_until:
+                    with self._condition:
+                        if (
+                            not self._stop_requested
+                            and self._rate_revision == rate_revision
+                        ):
+                            self._condition.wait(max(0, wait_until - time.monotonic()))
                 continue
             self._refresh_idle()
             periods = (

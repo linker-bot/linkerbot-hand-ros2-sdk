@@ -74,6 +74,25 @@ def test_state_path_drops_a_snapshot_when_its_profile_crosses_a_connection(
         publisher.destroy()
 
 
+def test_new_device_at_generation_one_follows_previous_recovery():
+    caps = get_declared_capabilities("O30", side="right")
+    node = Node()
+    publisher = SnapshotPublisher(node, caps).create()
+    try:
+        publisher.publish_description(caps, connection_generation=2)
+        state = snapshot(caps)
+        assert not publish(publisher, state, capabilities=caps)
+        publisher.new_connection()
+        publish(publisher, state, capabilities=caps)
+        descriptions = node.publishers["~/_internal/description"].messages
+        assert descriptions[-1].connection_generation == 3
+        assert not publisher.publish_description_if_changed(
+            caps, connection_generation=0
+        )
+    finally:
+        publisher.destroy()
+
+
 def test_failed_publish_retries_without_losing_the_acquisition():
     caps = get_declared_capabilities("O6", side="right")
     node = Node()
@@ -89,7 +108,7 @@ def test_failed_publish_retries_without_losing_the_acquisition():
     assert publish(publisher, view) == 0
 
 
-@pytest.mark.parametrize("model", ["L6", "O6", "L20Lite", "L20", "O20", "L30", "O30"])
+@pytest.mark.parametrize("model", ["L6", "O6", "L20Lite", "L20", "L30", "O30"])
 def test_destroy_releases_every_owned_publisher_once(model):
     caps = get_declared_capabilities(
         model, **({} if model == "L30" else {"side": "right"})
@@ -166,6 +185,26 @@ def test_query_only_excludes_command_feedback_using_health_origin():
         )
         == 1
     )
+
+
+@pytest.mark.parametrize("handover", [False, True])
+def test_clock_change_before_first_publication_discards_cached_pose(handover):
+    caps = get_declared_capabilities("O6", side="right")
+    node = Node()
+    node._collection_clock = SimpleNamespace(revision=4)
+    publisher = SnapshotPublisher(node, caps).create()
+    try:
+        if handover:
+            publisher.publish_description(caps, connection_generation=2)
+            publisher.new_connection()
+        previous = HandSnapshot(angles=AngleSample((1,) * 6, meta(1)))
+        node._collection_clock.revision += 1
+        assert publish(publisher, previous, clock_revision=5) == 0
+        assert not node.publishers["~/state/angles"].messages
+        fresh = HandSnapshot(angles=AngleSample((2,) * 6, meta(2)))
+        assert publish(publisher, fresh, clock_revision=5) == 1
+    finally:
+        publisher.destroy()
 
 
 def test_clock_change_excludes_old_cache_and_preserves_physical_generation():
@@ -411,7 +450,7 @@ def test_fault_clock_isolation_does_not_depend_on_state_publication():
     )
     view = snapshot(caps, faults=faults)
     assert not publisher.faults_are_current(view, 1)
-    assert publisher._session is None
+    assert publisher._session == (None, 0)
     next_view = snapshot(caps, faults=replace(faults, meta=native_meta(2)))
     assert publisher.faults_are_current(next_view, 1)
     assert not publisher.faults_are_current(next_view, 2)

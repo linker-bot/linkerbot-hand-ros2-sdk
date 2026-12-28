@@ -43,6 +43,27 @@ def test_cache_change_worker_waits_in_bounded_chunks_reconfigures_and_pauses():
     worker.stop(0.5)
 
 
+def test_cache_change_worker_bounds_early_empty_returns_and_wakes_on_rate_change():
+    calls = []
+    entered = threading.Event()
+    refreshed = threading.Event()
+
+    def empty(timeout):
+        calls.append(timeout)
+        entered.set()
+        return False
+
+    worker = CacheChangeWorker(empty, refreshed.set, name="cache-empty-test")
+    worker.start(0.5)
+    try:
+        assert entered.wait(1.0)
+        worker.set_rate(100.0)
+        assert refreshed.wait(0.5)
+        assert len(calls) < 10
+    finally:
+        worker.stop(0.2)
+
+
 def test_cache_change_worker_does_not_rate_limit_immediate_cache_changes():
     observed: list[float] = []
     enough = threading.Event()

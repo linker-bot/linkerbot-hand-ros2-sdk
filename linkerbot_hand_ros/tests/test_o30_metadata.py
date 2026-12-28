@@ -79,10 +79,10 @@ def test_extended_identity_presence_values_and_version_bytes_are_preserved(prese
 
 
 def test_window_metadata_is_low_rate_and_never_reshapes_actual_values():
-    from sample_data import build_force, o30_force
+    from sample_data import build_force, o30_sensors
 
-    caps, sample = o30_force()
-    sensors = list(sample.sensors)
+    caps = _capabilities("O30")
+    sensors = list(o30_sensors())
     sensors[0] = replace(
         sensors[0],
         metadata=replace(sensors[0].metadata, requested_rows=5, requested_columns=3),
