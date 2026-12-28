@@ -169,7 +169,7 @@ enable polling or send configuration writes.
 | --- | --- | --- |
 | `query` | Request a fresh post-call device sample | O6 configured speeds/accelerations, O30 current limits |
 | `command_response` | Read the last valid device write reply without I/O | L6 configured speeds, O6 current limits, L20Lite settings |
-| `command_cache` | Read the last valid locally dispatched command without device confirmation | L30 configured speeds/current limits |
+| `command_cache` | Read the local command cache, not live device feedback | L30-J configured speeds/current limits after dispatch; L30-Z configured speeds/torques after acknowledgement |
 
 Check `success`, then read the top-level `raw` array. `header.stamp` is the original
 sample acquisition time, including for cache reads. `GetStallProtection` returns

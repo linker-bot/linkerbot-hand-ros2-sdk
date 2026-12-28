@@ -12,7 +12,9 @@ Angles (`HandJointState`) and measured speed, current, torque, temperature and v
 
 Public sample messages do not carry sequence or connection generation. `HandTelemetry` and `SampleMetadata` are removed; rebuild subscribers to torque/voltage with `HandStateTelemetry`. Per-channel counters and connection isolation remain internal. Simulation time zero is valid. `HandStallProtectionState` contains `header`, `detection_times[]`, `thresholds[]`, `hold_currents[]` and one corresponding `*_unit` string per array; its stamp is the oldest acquisition among the included settings, and unsupported thresholds are empty. Management services keep their existing flat arrays and headers.
 
-Collection time is copied exactly from the SDK's sec/nanosec acquisition stamp. The driver injects its ROS clock at acquisition, including use_sim_time, while scheduling and timeouts remain monotonic. Clock-source changes or backward jumps suppress old cached samples until new acquisitions arrive. Configure Web with the same use_sim_time as its drivers; synchronize clocks across hosts. Use the channel's stale_after_s and collection time for freshness, and reset application state when reconnecting. Public stamped messages alone cannot identify every delayed sample from a previous connection.
+Collection time is copied from the SDK's sec/nanosec acquisition stamp. On built-in transports the paired Hand 2.1.0 SDK maps C++ reception time onto the ROS clock. Pausing `/clock` holds the acquisition timestamp (including zero); polling and timeouts remain monotonic. Switching `use_sim_time` or rewinding the clock cancels angle echo and suppresses old cached samples until new acquisitions arrive. The driver keeps the last 1,024 clock updates. A delayed sample with no remaining clock evidence is unavailable, never stamped with its publication time.
+
+Configure Web with the same `use_sim_time` as its drivers; synchronize clocks across hosts. Use the channel's stale_after_s and collection time for freshness, and reset application state when reconnecting. Public stamped messages alone cannot identify every delayed sample from a previous connection.
 
 ## Device identity and internal layout
 
@@ -21,6 +23,8 @@ Device identity is published once through `~/device_info`, without a duplicate c
 The public `~/capabilities` topic and `HandCapabilities` are removed. The paired `HandCommandClient` and Web automatically consume compact private metadata for actual control bounds, joint order, tactile layouts and connection isolation. This integration topic is still visible in the ROS graph; it is not a user capability directory. Use `client.model`, `client.joint_names` and `client.is_ready()`; read serial numbers and versions from `device_info`. Existing capability subscribers must migrate and rebuild with the matching message package.
 
 Angle messages no longer repeat joint names or derived arrays/masks. SDK callers can explicitly use `get_angles(timeout=..., formats=("percent",))`; raw remains available. Missing mappings reject the request before I/O. ROS clients can reuse SDK conversion functions and the model conversion mappings. Web computes percentages for display. Optional `publish_joint_states:=true` publishes `sensor_msgs/msg/JointState` on `~/joint_states`. For now, `position` contains the unchanged raw counts (0–255 on these models), not radians. `header.stamp` is the angle acquisition timestamp, identical to `~/state/angles.header.stamp`; `name`, `velocity` and `effort` are empty. Array order follows the model joint order. This raw view is not suitable for consumers expecting physical joint positions.
+
+`~/get_angles` (`linkerbot_hand_msgs/srv/GetRawValues`) reads measured angles once using `timeout_s`. A successful response includes the acquisition stamp, unit and `raw` in joint order. It also works at `angles_hz=0` and does not change polling. For configured targets, use `~/get_configured_angles` where supported.
 
 ## Tactile and faults
 

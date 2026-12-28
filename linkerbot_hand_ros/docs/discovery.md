@@ -20,7 +20,7 @@ ros2 launch linkerbot_hand_ros hand.launch.py discover:=true
 ros2 launch linkerbot_hand_ros multi_hand.launch.py discover:=true
 ```
 
-Single-hand zero/multiple/incomplete candidates fail without choosing the first
+By default, single-hand zero/multiple/incomplete candidates fail without choosing the first
 hand. Multiple candidates produce a list and copyable commands to limit scope:
 
 ```bash
@@ -29,10 +29,18 @@ ros2 launch linkerbot_hand_ros hand.launch.py discover:=true channels:=can0
 
 `channels` is a comma-separated list of SDK report names: `can0`,
 `pcan:PCAN_USBBUS1`, `slcan:COM5`, `minicanfd:0:0`. Missing interfaces do not
-trigger fallback. Discovery cannot mix explicit `model`, `side`, `transport_json`;
+trigger fallback. Discovery cannot mix explicit `model` or `transport_json`;
 single-hand runtime arguments (e.g. `angles_hz:=50`) and `namespace` still apply.
 Single-hand discovery follows ROS namespace rules: relative paths are under the
 enclosing `PushRosNamespace`, while absolute paths stay fixed.
+
+If the only candidate is a recognized HOP hand such as [A30](a30.md) reporting only `missing_side`, supply its
+actual side, e.g. `ros2 launch linkerbot_hand_ros hand.launch.py discover:=true channels:=can1 side:=right`.
+There is no default side in discovery. An explicit side cannot override the device,
+select among candidates, or resolve other identity errors. Multi-hand scans still
+skip partial candidates. A saved deployment can supply the side via `match.side`
+for that hand; every other recorded match property must agree, including any
+`reported_side`. A user-supplied side is never recorded as device-reported.
 
 With no explicit `backends`, `channels:=can0` enumerates only SocketCAN and does
 not load the MiniCANFD library. An unrestricted scan continues using verified

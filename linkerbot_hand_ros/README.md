@@ -2,9 +2,10 @@
 
 English | [简体中文](README_zh.md)
 
-Control L6, O6, L20Lite, L20, O20, L30 and O30 hands through ROS 2 topics and services.
-Each driver owns one `HandDevice`; the Hand Python SDK handles connection,
-polling and command scheduling. Applications use ROS interfaces without opening CAN again.
+Control L6, O6, O6B, L20Lite, L20, L30, O30 and A30 hands through ROS 2 topics and services.
+Use matching Hand and Transport 2.1.0 wheels with the native Hand bindings.
+Each driver owns one SDK `HandDevice` for connection, polling and scheduling.
+Applications use ROS interfaces without opening CAN again.
 
 ## Quick start
 

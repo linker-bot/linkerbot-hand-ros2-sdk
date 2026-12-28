@@ -2,8 +2,9 @@
 
 [English](README.md) | 简体中文
 
-通过 ROS 2 Topic 和 Service 控制 L6、O6、L20Lite、L20、O20、L30、O30。
-驱动持有一个 `HandDevice`，连接、查询和命令调度由 Hand Python SDK 负责；
+通过 ROS 2 Topic 和 Service 控制 L6、O6、O6B、L20Lite、L20、L30、O30、A30。
+依赖配套的 Hand 和 Transport 2.1.0 wheel，包含手部原生绑定。
+驱动持有一个 SDK `HandDevice`，由 SDK 负责连接、查询和命令调度；
 业务节点通过 ROS 接口使用设备，无需另外打开 CAN。
 
 ## 快速开始

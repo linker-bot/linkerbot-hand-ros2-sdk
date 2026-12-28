@@ -8,7 +8,7 @@
 安装适配器驱动或固件，确认系统提供 `can0` 等网络接口。仅出现串口名不代表具备 SocketCAN FD。
 启动驱动前配置接口；自动发现不会修改接口状态或速率。
 
-L6、O6、L20Lite、L20 使用经典 CAN，速率为 1 Mbit/s：
+标准经典 CAN 接口使用 1 Mbit/s：
 
 ```bash
 sudo ip link set can0 down
@@ -16,7 +16,7 @@ sudo ip link set can0 type can bitrate 1000000
 sudo ip link set can0 up
 ```
 
-O20、L30、O30 使用 CAN FD。SDK 标准配置为仲裁 1 Mbit/s、数据 5 Mbit/s：
+对于 L30 或设备已设为 CAN FD 的 HOP 灵巧手，标准接口配置为仲裁 1 Mbit/s、数据 5 Mbit/s：
 
 ```bash
 sudo ip link set can0 down
@@ -25,8 +25,9 @@ sudo ip link set can0 up
 ip -details -statistics link show can0
 ```
 
-O20/L30 要求 设备协议支持的数据速率。O30 使用 BRS off；capability 未约束数据段速率且
-JSON 未指定时，ROS 采用当前链路值，读取不到时回落到 5 Mbit/s。接口仍须启用 FD 并使用正确仲裁速率。
+L30 要求使用能力声明的数据速率。HOP 灵巧手的模式和 BRS 须与设备当前配置匹配。
+BRS 关闭且 SDK 未约束数据段速率时，ROS 采用当前链路值，读取不到时回落到 5 Mbit/s。
+FD 接口仍须使用正确的仲裁速率。
 
 ## 厂商适配器
 

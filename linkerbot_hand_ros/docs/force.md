@@ -4,7 +4,7 @@ The SDK exposes named tactile fields through `HandForceField` on
 `~/state/force_<field>`. ROS publishes SDK cache data; it does not add CAN queries.
 Build messages and consumers with consistent `main` ROSIDL definitions.
 
-| Field | Meaning | Legacy L6/O6, O20/L30 | L20Lite | O30 |
+| Field | Meaning | Legacy L6/O6, L30 | L20Lite | O30 |
 | --- | --- | --- | --- | --- |
 | fn | Normal point/matrix raw values | Matrices | Matrices | Descriptor |
 | fns | Normal resultant raw values | Unsupported | Five scalars | Descriptor |

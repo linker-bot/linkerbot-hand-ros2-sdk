@@ -206,7 +206,7 @@ current=`C7`。ROS 只收发 raw；当前资料给出的解释分别为 `1000/25
 | --- | --- | --- |
 | `query` | 请求调用之后的新设备样本 | O6 配置速度/加速度、O30 电流限制 |
 | `command_response` | 返回有效设备写回包，不产生 I/O | L6 配置速度、O6 电流限制、L20Lite 配置 |
-| `command_cache` | 返回本地已发送命令缓存，不证明设备确认 | L30 配置速度/电流限制 |
+| `command_cache` | 返回本地命令缓存，不是设备实时回读 | L30-J 配置速度/电流限制（发送后）；L30-Z 配置速度/扭矩（确认后） |
 
 先检查 `success`，再读取响应顶层的 `raw` 数组。`header.stamp` 是样本原始采集时间，读缓存时不会刷新。
 `GetStallProtection` 返回顶层数组 `detection_times`、`thresholds` 和 `hold_currents`，时间戳取所返回样本中最早的采集时间。

@@ -64,6 +64,8 @@ Check name, UP state, CAN/FD and bitrates. PCAN backend settings use native `PCA
 
 ## No candidates, ambiguity or `partial`
 
+For a single recognized HOP hand with only `missing_side`, [specify the actual hand side](discovery.md).
+
 Resolve backend failures first; they are not proof that no hand exists. With an available interface check power, wiring, termination, protocol and bitrates. Limit a single-hand request to the intended channels or use multi-hand mode. PARTIAL `problem code: message` describes incomplete identity; no side is guessed and the hand is not activated. Configure known L30 Node IDs/O30 request IDs when needed.
 
 ## Library, driver or permission failures

@@ -30,11 +30,11 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
-| `model` | `l6` | `l6/o6/l20lite/l20/o20/l30/o30`，不区分大小写；也接受 `l20-lite` 作为 `L20Lite` 的拼写别名 |
-| `side` | `left` | `left/right`；L30 必须为空字符串 |
-| `protocol` | 空字符串 | 沿用 SDK 型号默认协议；可指定 `legacy` 或 `hop` |
+| `model` | `l6` | 由当前 [SDK 型号列表](models.md)决定，不区分大小写；`l20-lite` 是 `L20Lite` 的别名 |
+| `side` | 手动为 `left`（L30 为空） | `left/right`；自动发现没有默认侧别，见 [A30](a30.md) |
+| `protocol` | 空字符串 | 沿用 SDK 默认协议；[L30](l30.md) 留空自动识别，显式 `legacy` 固定京仪 |
 | `hop_transport` | 空字符串 | 手动 HOP 默认 `can_fd`；可指定 `can` 或 `can_fd`；发现模式沿用配方 |
-| `hop_request_id` | -1 | 沿用 SDK 默认端点；可指定 0..0x3FE 的标准请求 ID |
+| `hop_request_id` | -1 | 沿用 SDK 默认端点；A30 手动连接须指定实际标准请求 ID（0..0x3FE） |
 | `hop_brs` | false | HOP FD 发送帧的 BRS；经典 CAN 不允许开启 |
 | `transport_json` | SocketCAN `can0` | 严格 JSON transport 配置 |
 | `command_rate_hz` | `250` | SDK 连续命令调度上限 |
@@ -53,6 +53,19 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 
 型号使用 SDK 规范名称；`product_code` 保留设备实际编号，不能代替 `model`。
 
+### CAN 切换与收发测试
+
+支持 `~/can_configuration` 的 HOP 设备切换模式前，先等待已提交命令完成并停止收发测试。
+驱动等待在途读取退出，核对响应设备的身份和寄存器后才恢复轮询。若切换后无法核实连接，
+执行生命周期 `cleanup`，检查设备实际配置后再配置。手动模式切换成功会同步节点参数，
+不会改写启动文件。发现模式下切换帧格式后，应重新发现，不能沿用原候选重新配置。
+设备 BRS 寄存器与主机发帧的 `hop_brs` 独立，仅修改寄存器不会改变主机发送策略。
+经典 CAN 要求关闭 BRS。
+
+手动收发测试仍使用 `angle_echo_test`。Web 显式启动时会同时传入 `angle_echo_renew`
+会话标识，心跳只续租对应的活动会话，迟到的心跳不能重新启动已停止的测试。
+取消会阻止新命令提交，已在途的命令仍可能完成。
+
 ## 动态轮询与发布
 
 | 参数 | 默认值 | 含义 |
@@ -69,7 +82,9 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 
 非零查询频率须有对应 capability。0 停止该通道的主动查询，不清除缓存，也不阻止命令回显。
 `publish_rate_hz=0` 仅停止 ROS 状态发布；SDK 查询仍按 polling plan 运行。
-SDK 新缓存会立即唤醒发布，空闲时按发布频率检查缓存（最多 100 Hz，避免重复扫描）；仅新采样序号产生状态消息。消费者自行判断过期，不重复发布旧样本。
+SDK 新缓存会立即唤醒发布，空闲时按发布频率检查缓存（最多 100 Hz），提前空返回时采用
+可中断等待。每个会话内仅新采样序号产生状态消息；切帧成功更换 SDK 实例后连接代次
+仍递增。消费者自行判断过期，不重复发布旧样本。
 
 `angle_feedback`：
 
