@@ -11,7 +11,7 @@
 ## 快速启动
 
 Ubuntu 22.04 使用 ROS 2 Humble，Ubuntu 24.04 使用 Jazzy。使用对应的系统 Python，各发行版使用独立工作空间。
-构建前用 pip 安装配套的 `linkerbot-hand==2.1.0` 和 `linkerbot-transport[all]==2.1.0`。原生轮询需要 Hand 构建包含 ROS 采集时间映射。
+构建前[从 PyPI 或本地 wheel](linkerbot_hand_ros/docs/zh/quick_start.md#原生-sdk-安装包) 安装 `linkerbot-hand==2.1.0` 和 `linkerbot-transport[all]==2.1.0`。
 
 1. 按[快速入门](linkerbot_hand_ros/docs/zh/quick_start.md)安装并构建。
 2. [准备通信接口](linkerbot_hand_ros/docs/zh/connection.md)，启动唯一一只手：

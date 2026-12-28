@@ -16,12 +16,11 @@ source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-在虚拟环境中升级 SDK，用现有的 `origin` 快进 ROS 2 仓库。
-将 `TRANSPORT_WHEEL`、`HAND_WHEEL` 设为[两份配套的 2.1.0 SDK 安装包](quick_start.md#原生-sdk-安装包)路径，
-再使用同一环境重建 ROS。
+从 PyPI 更新到配套的 2.1.0，然后快进 ROS 2 仓库。若使用[本地 wheel](quick_start.md#原生-sdk-安装包)，
+请设置两个文件路径，并将第一条命令替换为 `python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"`。
 
 ```bash
-python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
 python -m pip check
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main

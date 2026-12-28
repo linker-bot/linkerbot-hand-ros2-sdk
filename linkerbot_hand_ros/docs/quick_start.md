@@ -58,23 +58,30 @@ the MiniCANFD vendor library. For an existing workspace, follow the [update guid
 
 ### Native SDK wheels
 
-Install `linkerbot-hand==2.1.0` and `linkerbot-transport==2.1.0` from the
-**same SDK build**. Use the full Transport wheel with Hand
-bindings, selected for your host architecture and ROS Python version (CPython
-3.10 for Humble, 3.12 for Jazzy). Set `TRANSPORT_WHEEL` and `HAND_WHEEL` to their
-actual paths before running:
+Install from PyPI in the activated venv:
+
+```bash
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
+```
+
+Alternatively, set `TRANSPORT_WHEEL` and `HAND_WHEEL` to the paths of matching local 2.1.0 wheels.
+Use a full Transport wheel with native Hand bindings for your CPU and Python version
+(cp310 for Humble or cp312 for Jazzy):
 
 ```bash
 python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"
+```
+
+After either installation, verify the dependencies and check that your model is listed:
+
+```bash
 python -m pip check
 python -c 'from linkerbot_hand import SUPPORTED_MODELS; print(SUPPORTED_MODELS)'
 ```
 
-Check the list for your model before starting the driver.
-When running Arm ROS 2 in the same environment, install the matching Arm SDK
-wheel with these two wheels in one pip command. Use one full Transport wheel
-that includes both Arm and Hand bindings. The Web console uses the Hand ROS 2
-driver and shares its SDK environment.
+The Web console shares the driver’s SDK environment. To run Arm ROS 2 alongside it,
+follow the [Arm installation guide](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/en/INSTALLATION.md#paired-sdk)
+for Arm 2.1.0 and share one full Transport wheel with both bindings.
 
 Clone only the ROS 2 repository:
 

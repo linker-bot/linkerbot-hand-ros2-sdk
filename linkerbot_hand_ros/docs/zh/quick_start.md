@@ -55,19 +55,27 @@ colcon 复用 Ubuntu 提供的 setuptools/wheel，不要用 pip 升级这个构�
 
 ### 原生 SDK 安装包
 
-安装**同一批构建**的 `linkerbot-hand==2.1.0` 和包含手部原生绑定的完整
-`linkerbot-transport==2.1.0` wheel。按主机架构和 ROS 对应的 Python 版本选择安装包（Humble 为 CPython 3.10，
-Jazzy 为 CPython 3.12）。将 `TRANSPORT_WHEEL`、`HAND_WHEEL` 设置为实际安装包路径后执行：
+在已激活的虚拟环境中从 PyPI 安装：
+
+```bash
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
+```
+
+也可改用本地 wheel。将 `TRANSPORT_WHEEL`、`HAND_WHEEL` 设为配套的 2.1.0 文件路径。
+完整 Transport wheel 须含手部原生绑定，并匹配主机架构和 Python 版本（Humble 为 cp310，Jazzy 为 cp312）：
 
 ```bash
 python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"
+```
+
+任选一种方式安装后，检查依赖和所用型号：
+
+```bash
 python -m pip check
 python -c 'from linkerbot_hand import SUPPORTED_MODELS; print(SUPPORTED_MODELS)'
 ```
 
-启动驱动前确认列表包含所用型号。
-同一环境还运行 Arm ROS 2 时，将配套的 Arm SDK wheel 和上述两个 wheel 放在同一条 pip 命令中安装。
-只使用一份同时含 Arm 和 Hand 绑定的完整 Transport wheel。Web 控制台通过 Hand ROS 2 驱动访问设备，共用该 SDK 环境。
+Web 与驱动共用 SDK。同一环境还运行 Arm ROS 2 时，按[机械臂安装说明](https://github.com/linker-bot/linkerbot-arm-ros2-sdk/blob/main/docs/INSTALLATION.md#paired-sdk)安装配套的 Arm 2.1.0，共用一份含 Arm 和 Hand 绑定的完整 Transport wheel。
 
 只需克隆 ROS 2 仓库：
 
