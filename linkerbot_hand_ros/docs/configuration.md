@@ -8,8 +8,11 @@
 - cleanup/shutdown/error attempts bounded worker/device shutdown; failed cleanup retains resources for retry and reports errors.
 
 Launch defaults to `autostart:=true`. Manual single-hand launch (`discover:=false`)
-automatically configures and activates only at startup. After an initial failure or
-cleanup, a subsequent configure stays inactive until an explicit activate.
+first checks that the ROS lifecycle state is unconfigured. Only this read may be
+retried within the 30-second startup budget. Configure and activate are each sent
+at most once. Without an explicit successful configure reply, launch never activates
+the device, even if the state is now inactive. After a startup failure or cleanup,
+a later configure leaves the driver inactive until you explicitly activate it.
 For external management:
 
 ```bash

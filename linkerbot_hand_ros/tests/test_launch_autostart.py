@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from lifecycle_msgs.msg import Transition
-from lifecycle_msgs.srv import ChangeState
+from lifecycle_msgs.msg import State, Transition
+from lifecycle_msgs.srv import ChangeState, GetState
 from rclpy.task import Future
 
 from linkerbot_hand_ros import discovery_launch
@@ -38,7 +38,6 @@ class _Client:
     """Keep real rclpy Futures and emulate its pending-request ownership."""
 
     def __init__(self):
-        self.srv_name = "/robot/left/linkerbot_hand/change_state"
         self.ready = True
         self.responses = [True, True]
         self.requests = []
@@ -51,7 +50,8 @@ class _Client:
         return self.ready
 
     def call_async(self, request):
-        self.requests.append(request.transition.id)
+        reading = isinstance(request, GetState.Request)
+        self.requests.append("get_state" if reading else request.transition.id)
         self.on_request()
         outcome = self.responses.pop(0)
         if isinstance(outcome, BaseException):
@@ -64,6 +64,8 @@ class _Client:
             future.cancel()
         elif outcome == "exception":
             future.set_exception(RuntimeError("injected response failure"))
+        elif reading and outcome is not None:
+            future.set_result(GetState.Response(current_state=State(id=outcome)))
         elif outcome is not None:
             future.set_result(ChangeState.Response(success=outcome))
         return future
@@ -76,14 +78,18 @@ class _Client:
 class _Node:
     def __init__(self, client):
         self.client = client
+        self.probe = _Client()
+        self.probe.responses = [State.PRIMARY_STATE_UNCONFIGURED]
         self.alive = True
         self.context = SimpleNamespace(ok=lambda: self.alive)
         self.created = []
         self.destroyed = []
 
     def create_client(self, service_type, name):
-        assert service_type is ChangeState
         self.created.append(name)
+        if service_type is GetState:
+            return self.probe
+        assert service_type is ChangeState
         return self.client
 
     def destroy_client(self, client):
@@ -126,14 +132,59 @@ def handshake(monkeypatch):
 
 def _assert_released(handshake):
     assert not handshake.client.pending
-    assert handshake.node.destroyed == [handshake.client]
+    assert not handshake.node.probe.pending
+    assert handshake.node.destroyed == [handshake.node.probe, handshake.client]
 
 
 def test_success_configures_once_then_activates_once_and_releases_client(handshake):
     handshake.run()
 
     assert handshake.client.requests == [CONFIGURE, ACTIVATE]
-    assert handshake.node.created == ["/robot/left/linkerbot_hand/change_state"]
+    assert handshake.node.created == [
+        "/robot/left/linkerbot_hand/change_state",
+        "/robot/left/linkerbot_hand/get_state",
+    ]
+    _assert_released(handshake)
+
+
+def test_lost_initial_read_retries_only_the_probe(handshake, monkeypatch):
+    monkeypatch.setattr(discovery_launch, "_STATE_RETRY_S", 0.02)
+    probe = handshake.node.probe
+    probe.responses = [None, State.PRIMARY_STATE_UNCONFIGURED]
+    handshake.run()
+
+    assert probe.requests == ["get_state", "get_state"]
+    assert probe.futures[0].cancelled()
+    assert handshake.client.requests == [CONFIGURE, ACTIVATE]
+    _assert_released(handshake)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        State.PRIMARY_STATE_INACTIVE,
+        State.PRIMARY_STATE_ACTIVE,
+        "cancelled",
+        "exception",
+    ],
+)
+def test_no_transitions_without_confirmed_unconfigured_state(handshake, result):
+    handshake.node.probe.responses = [result]
+    handshake.run()
+
+    assert handshake.client.requests == []
+    _assert_released(handshake)
+
+
+def test_unanswered_initial_reads_stop_at_the_original_deadline(handshake, monkeypatch):
+    monkeypatch.setattr(discovery_launch, "_STATE_RETRY_S", 0.02)
+    probe = handshake.node.probe
+    probe.responses = [None, None, None]
+    handshake.run()
+
+    assert handshake.clock.now == pytest.approx(0.05)
+    assert all(future.cancelled() for future in probe.futures)
+    assert handshake.client.requests == []
     _assert_released(handshake)
 
 
