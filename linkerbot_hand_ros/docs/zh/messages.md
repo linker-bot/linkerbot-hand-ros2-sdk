@@ -1,6 +1,6 @@
 # 消息字段
 
-按[快速入门](quick_start.md)安装配套 SDK，确保支持 `SampleTimestamp`、raw/meta、时钟注入及 RS485 发现。[CI 依赖清单](../../../.github/ci-dependencies.json)列出了兼容性测试采用的 Transport 和 Hand 具体提交。
+按[快速入门](quick_start.md)安装配套 SDK，确保支持 `SampleTimestamp`、raw/meta、时钟注入及 RS485 发现。每轮 [CI](../../../.github/CI.md) 都会在 `sources.log` 记录联测采用的 Transport 和 Hand 具体提交。
 
 消息包、驱动、Web 和业务节点必须用同一套 ROSIDL 定义构建。3.0 是破坏性消息升级：停止旧节点，在新工作区一起重建三个包及下游消费者，不能混用旧 install。查询完整定义：
 

@@ -11,7 +11,7 @@ on:
         type: string
         default: linker-bot
       dependency_ref:
-        description: Dependency branch, tag or commit (empty uses normal defaults)
+        description: Shared branch, tag or full commit SHA (empty uses each default branch)
         type: string
         default: ""
       transport_ref:
@@ -51,27 +51,69 @@ env:
 
 jobs:
   dependencies:
-    name: Resolve supported dependency revisions
+    name: Resolve SDK revisions for Humble and Jazzy
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       refs: ${{ steps.refs.outputs.refs }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Read immutable compatibility snapshots
+      - name: Resolve each SDK once before starting the matrix
         id: refs
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+          INTERNAL_PR_BRANCH: ${{ github.event_name == 'pull_request' && github.repository == 'linker-bot/linkerbot-hand-ros2-sdk' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref || '' }}
+          TRANSPORT_REF: ${{ inputs.transport_ref || inputs.dependency_ref }}
+          HAND_REF: ${{ inputs.hand_ref || inputs.dependency_ref }}
+          TRANSPORT_CPP_REF: ${{ inputs.transport_cpp_ref || inputs.dependency_ref }}
+          HAND_CPP_REF: ${{ inputs.hand_cpp_ref || inputs.dependency_ref }}
         run: |
           python3 - <<'PYREFS'
           import json
           import os
           import re
-          from pathlib import Path
-          refs = json.loads(Path(".github/ci-dependencies.json").read_text())
-          for key in ("hand", "transport", "hand_cpp", "transport_cpp"):
-              if not re.fullmatch("[0-9a-f]{40}", refs[key]):
-                  raise SystemExit(f"Expected a full commit SHA for {key}")
+          import subprocess
+
+          owner = os.environ["CI_DEPENDENCY_OWNER"]
+          branch = os.environ["INTERNAL_PR_BRANCH"]
+          if not re.fullmatch(r"[A-Za-z0-9_-]+", owner):
+              raise SystemExit("Invalid dependency owner")
+
+          def resolve(repo, ref):
+              if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+                  return ref.lower()
+              if not ref or ref == "HEAD":
+                  names = ["HEAD"]
+                  # Ask for both tips in one request. Only a missing branch
+                  # permits HEAD fallback; a failed Git request must stop CI.
+                  if not ref and branch.startswith("release/"):
+                      names.insert(0, f"refs/heads/{branch}")
+              elif ref.startswith("refs/"):
+                  names = [ref]
+              else:
+                  names = [f"refs/heads/{ref}", f"refs/tags/{ref}"]
+              url = f"{os.environ['GITHUB_SERVER_URL']}/{owner}/{repo}.git"
+              peeled = [name + "^{}" for name in names if name.startswith("refs/tags/")]
+              result = subprocess.check_output(
+                  ["git", "ls-remote", "--exit-code", url, *names, *peeled], text=True
+              )
+              tips = {name: sha for sha, name in (row.split() for row in result.splitlines())}
+              for name in names:
+                  if name in tips:
+                      return tips.get(name + "^{}", tips[name])
+              raise SystemExit(f"No exact ref found for {repo}")
+
+          refs = {}
+          for key, repo in (
+              ("transport", "linkerbot-transport"),
+              ("hand", "linkerbot-hand-python-sdk"),
+              ("transport_cpp", "linkerbot-transport-cpp"),
+              ("hand_cpp", "linkerbot-hand-cpp-sdk"),
+          ):
+              sha = resolve(repo, os.environ[key.upper() + "_REF"])
+              if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                  raise SystemExit(f"Expected a full commit SHA for {repo}")
+              print(f"{repo}: {sha}")
+              refs[key] = sha
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write("refs=" + json.dumps(refs) + "\n")
           PYREFS
@@ -141,25 +183,25 @@ jobs:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport
           path: .ci/transport
-          ref: ${{ inputs.transport_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport }}
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-python-sdk
           path: .ci/hand
-          ref: ${{ inputs.hand_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).hand }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).hand }}
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-transport-cpp
           path: .ci/linkerbot-transport-cpp
-          ref: ${{ inputs.transport_cpp_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).transport_cpp }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).transport_cpp }}
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: ${{ env.CI_DEPENDENCY_OWNER }}/linkerbot-hand-cpp-sdk
           path: .ci/linkerbot-hand-cpp-sdk
-          ref: ${{ inputs.hand_cpp_ref || inputs.dependency_ref || (github.event_name == 'schedule' && 'main') || fromJSON(needs.dependencies.outputs.refs).hand_cpp }}
+          ref: ${{ fromJSON(needs.dependencies.outputs.refs).hand_cpp }}
       - name: Build and test all ROS packages
         run: bash tests/docker/run.sh "${{ matrix.ros }}" "$PWD/.ci/transport" "$PWD/.ci/hand" "$PWD/reports/${{ matrix.ros }}"
       - uses: actions/upload-artifact@v7

@@ -59,16 +59,23 @@ if [[ ${#transport_wheels[@]} -ne 1 || ${#hand_wheels[@]} -ne 1 ]]; then
 fi
 python -m pip install "${transport_wheels[0]}" "${hand_wheels[0]}"
 python -m pip check
-python -I - <<'PYSDK'
+python -I - "${transport_wheels[0]}" "${hand_wheels[0]}" <<'PYSDK'
+import sys
 from importlib.metadata import version
+from pathlib import Path
+
 from linkerbot_hand import SUPPORTED_MODELS
 from linkerbot_transport import _native
 
-for package in ("linkerbot-hand", "linkerbot-transport"):
+for wheel in map(Path, sys.argv[1:]):
+    package, built_version, _ = wheel.name.split("-", 2)
+    # Only source builds track development versions. Prebuilt release wheels
+    # must still match the SDK pair required by the installed ROS package.
+    expected = "2.1.1" if wheel.parent == Path("/sources/wheels") else built_version
     installed = version(package)
     print(package, installed)
-    if installed != "2.1.1":
-        raise SystemExit(f"{package}: expected the matching 2.1.1 wheel")
+    if installed != expected:
+        raise SystemExit(f"{package}: expected {expected}, installed {installed}")
 assert {"O6B", "A30"}.issubset(SUPPORTED_MODELS)
 assert _native.hand_classic and _native.hand_fd and _native.hand_modbus and _native.hand_schedule
 assert _native.hand_hop_tactile_pages, "Transport lacks the matching HOP tactile bindings"
