@@ -397,8 +397,8 @@ def test_o30_fault_topic_preserves_joint_order_and_multiple_decoded_causes():
     index = msg.joints[11]
     assert index.joint_name == "index_root2"
     assert dict(zip(index.codes, index.descriptions, strict=True)) == {
-        "hand_layer_stall": "手层堵转",
-        "actuator_layer_stall": "执行器层堵转",
+        "hand_layer_stall": "手层受力停止",
+        "actuator_layer_stall": "执行器层受力停止",
     }
     assert list(msg.joints[12].codes) == ["unknown_fault"]
     assert not hasattr(index, "raw")
