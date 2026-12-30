@@ -35,7 +35,7 @@ ruff format --check .
 命令发送、完整触觉与 ROS 发布频率的测试方法见[频率测试](linkerbot_hand_ros/docs/zh/frequency_benchmark.md)。
 变更记录通过 Git 历史及对应 PR 查看。
 
-SDK 2.1.0 在 Linux 可额外验证原生 MiniCANFD 的设备占用、关闭重试和多手回滚。
+SDK 2.1.1 在 Linux 可额外验证原生 MiniCANFD 的设备占用、关闭重试和多手回滚。
 复用配套 Transport C++ 源码中的 ABI 测试库，使用绝对路径设置
 `LINKERBOT_MINICANFD_TEST_FIXTURE`（Docker 检查也会读取该变量）：
 
@@ -50,7 +50,7 @@ export LINKERBOT_MINICANFD_TEST_FIXTURE=/tmp/libvendor-fixture.so
 ## Docker 验证 Humble 与 Jazzy
 
 安装 Docker 并确保当前用户能访问 Docker daemon。宿主机无需安装 ROS 或 Python 依赖。
-SDK 2.1.0 使用同次构建的两个完整 wheel（Transport/Hand），每个目录只放所需 Python
+SDK 2.1.1 使用同次构建的两个完整 wheel（Transport/Hand），每个目录只放所需 Python
 版本与架构对应的两个 wheel：
 
 ```bash

@@ -17,7 +17,7 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 
 公共采样消息不再携带 `sequence`、`connection_generation`，删除 `HandTelemetry` 与 `SampleMetadata`；转矩、电压订阅改用 `HandStateTelemetry`，与消息包一并重建。逐通道计数和连接隔离继续在内部维护，仿真时刻 0 仍是合法时间。`HandStallProtectionState` 包含 `header`、`detection_times[]`、`thresholds[]`、`hold_currents[]` 以及各数组对应的 `*_unit` 字符串；时间戳取所包含参数最早的采集时间，不支持的 thresholds 为空。查询服务保留已有的扁平数组与 header。
 
-采集时间直接复制 SDK 的 sec/nanosec。使用内置传输时，配套的 Hand 2.1.0 SDK 会把 C++ 收帧时刻映射到 ROS 时钟。暂停 `/clock` 时采集时间保持不动（包括零时刻），轮询和超时仍按单调时钟运行。切换 `use_sim_time` 或时间回拨时取消角度回写，等待新样本后再发布。驱动保留最近 1,024 次时钟更新；无法确定采集时间的延迟样本标为不可用，不会改用发布时间。
+采集时间直接复制 SDK 的 sec/nanosec。使用内置传输时，配套的 Hand 2.1.1 SDK 会把 C++ 收帧时刻映射到 ROS 时钟。暂停 `/clock` 时采集时间保持不动（包括零时刻），轮询和超时仍按单调时钟运行。切换 `use_sim_time` 或时间回拨时取消角度回写，等待新样本后再发布。驱动保留最近 1,024 次时钟更新；无法确定采集时间的延迟样本标为不可用，不会改用发布时间。
 
 Web 必须使用与驱动一致的 `use_sim_time`，跨主机需同步时钟。消费者根据采集时间及通道能力中的 stale_after_s 判定新鲜度，重连后清理旧缓存。
 

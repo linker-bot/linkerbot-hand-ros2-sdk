@@ -11,7 +11,7 @@ Scheduled runs continue to test the latest companion `main` branches. The
 
 The four entries select Hand and Transport for both Python and C++. Humble
 and Jazzy build the Hand bindings in the Transport wheel from those sources,
-check the 2.1.0 packages and exercise the virtual CAN FD adapter. This is a
+check the 2.1.1 packages and exercise the virtual CAN FD adapter. This is a
 Hand-only test build, not a distribution wheel. Use a full Transport wheel
 for a workspace shared with the Arm driver.
 

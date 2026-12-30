@@ -1,5 +1,14 @@
 # Update SDK and ROS
 
+## Changes for Hand and Transport 2.1.1
+
+- Install both SDKs together. The native bindings are incompatible across 2.1.0 and 2.1.1. Do not upgrade or roll back Transport alone.
+- Remove `o30_tactile_batch_reads` from launch arguments and parameter files. The SDK now selects each populated finger and reads its tactile pages automatically.
+- O30 exposes joint stop thresholds through the existing services. The default `command_rate_hz=0` selects a 2000 Hz dispatch limit on O30 CAN FD and 250 Hz otherwise. Set a positive value to keep an explicit limit. This does not change the polling rate.
+- The Web test holds the initial measured pose and waits for each confirmation. Diagnostics separate command dispatch, feedback and active reads. The CLI benchmark fails if more than 1% of accepted commands are superseded.
+
+## Update the workspace
+
 Stop target publishers, deactivate/cleanup drivers and exit their processes before updating.
 Keep local changes; if switching or fast-forwarding fails, resolve the branch state before continuing.
 Do not reset a working tree to bypass the error.
@@ -17,11 +26,11 @@ source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Update to 2.1.0 from PyPI and fast-forward the ROS 2 checkout. For [local wheels](quick_start.md#native-sdk-wheels),
+Update to 2.1.1 from PyPI and fast-forward the ROS 2 checkout. For [local wheels](quick_start.md#native-sdk-wheels),
 set both file paths and replace the first command with `python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"`.
 
 ```bash
-python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.1' 'linkerbot-hand==2.1.1'
 python -m pip check
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main

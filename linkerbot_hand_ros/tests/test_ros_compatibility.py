@@ -185,8 +185,8 @@ def test_old_adapter_and_configuration_implementations_are_removed() -> None:
 def test_package_depends_on_paired_native_sdks() -> None:
     setup_source = (PACKAGE_ROOT / "setup.py").read_text(encoding="utf-8")
 
-    assert '"linkerbot-hand==2.1.0"' in setup_source
-    assert '"linkerbot-transport==2.1.0"' in setup_source
+    assert '"linkerbot-hand==2.1.1"' in setup_source
+    assert '"linkerbot-transport==2.1.1"' in setup_source
     assert '"linkerbot>=' not in setup_source
 
 
@@ -288,7 +288,8 @@ def test_sdk_install_instructions_only_require_the_ros_checkout() -> None:
                 'python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"'
                 in commands
             ), path
-            assert "2.1.0" in commands, path
+            assert "linkerbot-hand==2.1.1" in commands, path
+            assert "linkerbot-transport[all]==2.1.1" in commands, path
             assert "pip install -e " not in commands, path
             clones = re.findall(r"^git clone .*", commands, re.MULTILINE)
             if name == "quick_start.md":

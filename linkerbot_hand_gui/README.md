@@ -1,6 +1,6 @@
 # ROS 2 灵巧手 Web 上位机
 
-使用同一工作区的 `linkerbot_hand_ros` 和 `linkerbot_hand_msgs`（ROS 包版本 3.x）。本版驱动使用 Hand SDK 和 Transport SDK 2.1.0，按[驱动安装说明](../README.md)配置一次即可。Web 通过 ROS 接口访问设备，不单独连接总线或安装另一套 SDK。
+使用同一工作区的 `linkerbot_hand_ros` 和 `linkerbot_hand_msgs`（ROS 包版本 3.x）。本版驱动使用 Hand SDK 和 Transport SDK 2.1.1，按[驱动安装说明](../README.md)配置一次即可。Web 通过 ROS 接口访问设备，不单独连接总线或安装另一套 SDK。
 
 在已加载 ROS 和工作区环境的终端启动。网页及三维渲染组件随包安装，操作电脑只需要浏览器。
 

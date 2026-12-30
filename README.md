@@ -12,8 +12,9 @@ This repository contains three independently discoverable ROS 2 packages:
 
 Use ROS 2 Humble on Ubuntu 22.04 or Jazzy on Ubuntu 24.04. Use the matching
 system Python and a separate workspace for each ROS distribution.
-Before building the workspace, install `linkerbot-hand==2.1.0` and `linkerbot-transport[all]==2.1.0`
+Before building the workspace, install `linkerbot-hand==2.1.1` and `linkerbot-transport[all]==2.1.1`
 [from PyPI or local wheels](linkerbot_hand_ros/docs/quick_start.md#native-sdk-wheels).
+Upgrade both together. Replacing only Transport breaks compatibility with the older Hand SDK.
 
 1. [Install and build](linkerbot_hand_ros/docs/quick_start.md).
 2. [Prepare the adapter](linkerbot_hand_ros/docs/connection.md), then launch one hand:

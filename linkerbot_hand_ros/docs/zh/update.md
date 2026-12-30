@@ -1,5 +1,14 @@
 # 更新 SDK 与 ROS
 
+## Hand 与 Transport 2.1.1 配套更新
+
+- 两个 SDK 必须一起安装。2.1.0 与 2.1.1 的原生绑定不兼容，请勿单独升级或回退 Transport。
+- 从启动参数和配置文件移除 `o30_tactile_batch_reads`。SDK 按已接入的手指逐个选指，自动分页面读取触觉。
+- O30 可通过已有服务查询和设置关节受力停止阈值。`command_rate_hz` 默认值为 0，表示自动选择下发上限：O30 CAN FD 为 2000 Hz，其余为 250 Hz。需要保留原上限时请显式填写正值。此设置不改变轮询频率。
+- Web 收发测试固定发送启动时记录的实测姿态，逐条等确认。诊断分开显示命令下发、命令反馈与主动查询。命令行测频中，已接受命令的覆盖率超过 1% 即判定失败。
+
+## 更新工作空间
+
 更新前停止业务目标，deactivate/cleanup 驱动并退出进程。
 保留本地修改；切换分支或快进失败时先处理分支状态，不用重置工作区绕过错误。
 
@@ -16,11 +25,11 @@ source "$HOME/venvs/linkerbot-hand-${ROS_DISTRO}/bin/activate"
 export PYTHONPATH="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-从 PyPI 更新到配套的 2.1.0，然后快进 ROS 2 仓库。若使用[本地 wheel](quick_start.md#原生-sdk-安装包)，
+从 PyPI 更新到配套的 2.1.1，然后快进 ROS 2 仓库。若使用[本地 wheel](quick_start.md#原生-sdk-安装包)，
 请设置两个文件路径，并将第一条命令替换为 `python -m pip install --force-reinstall "$TRANSPORT_WHEEL" "$HAND_WHEEL"`。
 
 ```bash
-python -m pip install --upgrade 'linkerbot-transport[all]==2.1.0' 'linkerbot-hand==2.1.0'
+python -m pip install --upgrade 'linkerbot-transport[all]==2.1.1' 'linkerbot-hand==2.1.1'
 python -m pip check
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" switch main
 git -C "$HOME/linkerbot_${ROS_DISTRO}_ws/src/linkerbot-hand-ros" pull --ff-only origin main

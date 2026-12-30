@@ -67,10 +67,11 @@ from linkerbot_transport import _native
 for package in ("linkerbot-hand", "linkerbot-transport"):
     installed = version(package)
     print(package, installed)
-    if installed != "2.1.0":
-        raise SystemExit(f"{package}: expected the matching 2.1.0 wheel")
+    if installed != "2.1.1":
+        raise SystemExit(f"{package}: expected the matching 2.1.1 wheel")
 assert {"O6B", "A30"}.issubset(SUPPORTED_MODELS)
 assert _native.hand_classic and _native.hand_fd and _native.hand_modbus and _native.hand_schedule
+assert _native.hand_hop_tactile_pages, "Transport lacks the matching HOP tactile bindings"
 PYSDK
 
 cd /workspace
