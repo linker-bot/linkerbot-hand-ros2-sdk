@@ -63,7 +63,7 @@ O30 HOP 0.0.4 的 `~/state/faults` 使用 `HandFaultState`：`header.stamp` 保�
 
 ## SDK 单位透传
 
-普通数值状态的 `unit` 从 SDK 样本复制；`GetRawValues` 响应也返回 `unit`。堵转快照和 `GetStallProtection` 响应使用 `detection_times_unit`、`thresholds_unit`、`hold_currents_unit` 分别说明各数组单位。
+普通数值状态的 `unit` 从 SDK 样本复制；`GetRawValues` 响应也返回 `unit`。关节受力停止参数快照和 `GetStallProtection` 响应使用 `detection_times_unit`、`thresholds_unit`、`hold_currents_unit` 分别说明各数组单位。
 
 高频 `HandForceField.units[i]` 对应 `sensors[i]`，字段位置紧邻 `rows/cols`。低频 `get_sensor_info` 中每个传感器的 `units[j]` 对应 `fields[j]`。未知项保留空字符串，不压缩数组；ROS 与 Web 不按手型或字段名称猜测单位。
 

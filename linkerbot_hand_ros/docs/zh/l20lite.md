@@ -87,7 +87,7 @@ ros2 topic echo --once --qos-reliability best_effort /linkerbot_hand/state/force
 ## 型号差异与管理
 
 十关节角度、速度、加速度和电流限制设置。速度/加速度/电流限制读取使用设备写回包缓存；
-实时速度与电流独立查询。堵转配置只提供写入和已确认写回包状态，没有 `get_stall_protection`。
+实时速度与电流独立查询。关节受力停止阈值、关节受力停止时间和关节受力停止电流支持设置，读取的是已确认的写入回显，没有 `get_stall_protection`。
 不提供清错或掉电保存。
 
 fn 为五指 12×6 点阵；fns、fts、fds、px 为独立查询的五指标量。

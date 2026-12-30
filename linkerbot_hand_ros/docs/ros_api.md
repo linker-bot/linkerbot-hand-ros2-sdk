@@ -115,7 +115,10 @@ Standard `/diagnostics` retains the `<driver full name>: faults` summary and sta
 | `~/can_configuration` | `ConfigureCAN` | Read, switch mode/BRS, or explicitly save communication configuration |
 | `~/set_accelerations`, `~/set_motion_times` | `SetRawValues` | Asynchronous configuration admission; final result on command status |
 | `~/get_device_info` | `GetDeviceInfo` | Admin worker performs one fresh identity transaction |
-| `~/get_stall_protection` | `GetStallProtection` | Freshly reads supported stall settings; O30 omits the unsupported threshold |
+| `~/get_stall_protection` | `GetStallProtection` | Reads the supported stall settings; O30 returns all three with a matching SDK |
+| `~/get_stall_detection_times` | `GetRawValues` | Raw stall detection times |
+| `~/get_stall_thresholds` | `GetRawValues` | Raw stall thresholds |
+| `~/get_stall_hold_torques` | `GetRawValues` | L6 RS485: raw stall hold current under the historical service name |
 | `~/get_configured_speeds` | `GetRawValues` | Configured speeds; device query, write response or command cache according to capability |
 | `~/get_configured_accelerations` | `GetRawValues` | Configured accelerations |
 | `~/get_current_limits` | `GetRawValues` | Current limits; device query, write-response cache or command cache according to capability; absent on L20 |
@@ -123,7 +126,7 @@ Standard `/diagnostics` retains the `<driver full name>: faults` summary and sta
 | `~/get_motion_times` | `GetRawValues` | Motion-time configuration |
 | `~/set_stall_detection_times` | `SetRawValues` | Asynchronous raw configuration acceptance |
 | `~/set_stall_thresholds` | `SetRawValues` | Asynchronous raw configuration acceptance |
-| `~/set_stall_hold_currents` | `SetRawValues` | Asynchronous raw configuration acceptance |
+| `~/set_stall_hold_currents` or `~/set_stall_hold_torques` | `SetRawValues` | Asynchronous raw hold current setting; L6 RS485 uses the latter |
 | `~/get_limit_compensations` | `GetRawValues` | Fresh raw limit configuration |
 | `~/set_limit_compensations` | `SetRawValues` | Asynchronous FIFO admission; reports queue-full rejection |
 | `~/get_position_kp`, `~/get_position_kd`, `~/get_torque_kd` | `GetRawValues` | Fresh L6 raw gain values |
@@ -189,13 +192,13 @@ Current and torque interfaces remain independent:
 - L20 has no limit readback. L20Lite speed/current-limit commands require both valid write replies
   for ACK; their configuration caches are independent of measured speed/current.
 - O30 supports current limits (`0x04`).
-  Torque, torque limits, acceleration, joint voltage, motion time and stall threshold endpoints are absent for O30. Positive `torques_hz` and `voltage_hz` requests are rejected.
+  Torque, torque limits, acceleration, joint voltage and motion time endpoints are absent for O30. Positive `torques_hz` and `voltage_hz` requests are rejected.
 - L6 `command/torques` selects output/mode as described above.
 
 See [model features](models.md) for each model's supported settings and operations.
 L20Lite stall protection has three setters and a reliable transient-local
 `state/stall_protection` configuration snapshot for late subscribers, but no
-`get_stall_protection`; `hold_current` is the common post-stall current field.
+`get_stall_protection`; `hold_currents` is the common post-stall current field.
 
 | Failure | Result |
 | --- | --- |

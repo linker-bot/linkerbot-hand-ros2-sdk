@@ -11,8 +11,8 @@
 | [L20Lite](l20lite.md) | 10 | CAN | 角度、速度、加速度、触觉点阵及合力/方向/接近值 |
 | [L20](l20.md) | 16 | CAN、Modbus RTU | 角度、速度、触觉、故障清除 |
 | [L30](l30.md) | 17 | CAN FD | 角度、速度、触觉、使能/失能、标定 |
-| [O30](o30.md) | 20 | HOP CAN / CAN FD | 角度、速度、电流限制、堵转判定时间、descriptor 触觉 |
-| [A30](a30.md) | 21 | HOP CAN / CAN FD | 预览：位置、实时状态、限制参数、堵转设置与 descriptor 触觉 |
+| [O30](o30.md) | 20 | HOP CAN / CAN FD | 角度、速度、电流限制、关节受力停止参数、descriptor 触觉 |
+| [A30](a30.md) | 21 | HOP CAN / CAN FD | 预览：位置、实时状态、限制参数、关节受力停止参数与 descriptor 触觉 |
 
 ## 能力与单位
 
