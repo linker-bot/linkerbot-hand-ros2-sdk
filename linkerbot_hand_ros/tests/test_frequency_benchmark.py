@@ -1,7 +1,8 @@
 import time
 from copy import deepcopy
 from dataclasses import replace
-from threading import Thread
+from itertools import pairwise
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -154,7 +155,14 @@ def test_benchmark_defers_high_rate_observation_until_capability_discovery():
         subscriptions = tuple(node._observation_subscriptions)
         node.start_observing()
 
-        assert len(subscriptions) == 3
+        assert len(subscriptions) == 2
+        assert (
+            sum(
+                sub.topic_name == "/linkerbot_hand/command/status"
+                for sub in node.subscriptions
+            )
+            == 1
+        )
         assert len(node._field_subscriptions) == 1
         assert tuple(node._observation_subscriptions) == subscriptions
         assert all(
@@ -459,6 +467,28 @@ def test_sparse_latest_wins_replacement_passes_when_dispatch_rate_is_sufficient(
     assert result.command_dispatch_hz == 49.9
 
 
+@pytest.mark.parametrize("count, passed", [(5, True), (6, False)])
+def test_superseded_limit_is_inclusive_and_counts_unique_accepted_commands(
+    count, passed
+):
+    measurements = _measurements()
+    events = tuple(
+        replace(event, stage=HandCommandStatus.STAGE_SUPERSEDED)
+        if event.stage == HandCommandStatus.STAGE_DISPATCHED
+        and event.user_sequence <= count
+        else event
+        for event in measurements.command_events
+    )
+    # A status batch can repeat the complete transition history.
+    result = evaluate_measurements(
+        replace(measurements, command_events=events + events[:2])
+    )
+    assert result.passed is passed
+    assert result.superseded_ratio == count / 500
+    assert result.command_dispatch_hz >= 49
+    assert any("SUPERSEDED" in reason for reason in result.reasons) is not passed
+
+
 def test_replacement_fails_when_actual_dispatch_rate_drops_below_threshold():
     measurements = _measurements()
     events = tuple(
@@ -559,7 +589,7 @@ def test_status_callback_uses_full_history_and_ignores_foreign_client():
 
         foreign = deepcopy(status)
         foreign.client_id = client_id + 1
-        node._on_command_status_batch(
+        node.command_client._update_status_batch(
             HandCommandStatusBatch(statuses=[foreign, status])
         )
 
@@ -772,7 +802,6 @@ class _OfflineWindow:
     latest_diagnostic = FrequencyBenchmarkNode.latest_diagnostic
 
     def __init__(self, failure):
-        self.now = 100.0
         self.origin = None
         self.failure = failure
         self.failed_at = None
@@ -780,23 +809,23 @@ class _OfflineWindow:
         self.last_sent_at = None
         self.state_events = []
         self.command_events = []
-        self.diagnostic_observations = [_diagnostic(99)]
+        self.diagnostic_observations = [_diagnostic(time.monotonic() - 1)]
         self.command_client = SimpleNamespace(
             client_id=_CLIENT_ID, set_percent_angles=self.send
         )
 
     def send(self, values):
         self.sent += 1
-        self.last_sent_at = self.now
-        self.state_events.append(StateEvent("angles", self.now, True, False))
+        self.last_sent_at = time.monotonic()
+        self.state_events.append(StateEvent("angles", self.last_sent_at, True, False))
         self.command_events.extend(
             CommandEvent(
-                self.now,
+                self.last_sent_at,
                 _CLIENT_ID,
                 self.sent,
-                self.now,
-                self.now,
-                self.now,
+                self.last_sent_at,
+                self.last_sent_at,
+                self.last_sent_at,
                 stage,
                 HandCommandStatus.ACK_UNSUPPORTED,
             )
@@ -808,18 +837,19 @@ class _OfflineWindow:
         return SimpleNamespace(user_sequence=self.sent)
 
     def spin(self, node, timeout_sec):
-        self.now += max(0.0001, timeout_sec)
+        time.sleep(timeout_sec)
+        now = time.monotonic()
         if self.origin is None:
-            self.origin = self.now
-            self.diagnostic_observations.append(_diagnostic(self.now))
+            self.origin = now
+            self.diagnostic_observations.append(_diagnostic(now))
             return
-        failed = self.failure is not None and self.now - self.origin >= 5
-        if self.now - self.latest_diagnostic.observed_at >= 1 or (
+        failed = self.failure is not None and now - self.origin >= 0.4
+        if now - self.latest_diagnostic.observed_at >= 0.1 or (
             failed and self.failed_at is None
         ):
-            diagnostic = _diagnostic(self.now, angle_completed=self.sent)
+            diagnostic = _diagnostic(now, angle_completed=self.sent)
             if failed:
-                self.failed_at = self.failed_at or self.now
+                self.failed_at = self.failed_at or now
                 if self.failure == "disconnected":
                     diagnostic.values["connected"] = "false"
                 elif self.failure == "reconnecting":
@@ -836,22 +866,23 @@ def test_real_window_requires_full_duration_and_releases_events(failure, monkeyp
     from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
 
     node = _OfflineWindow(failure)
-    monkeypatch.setattr(benchmark, "time", SimpleNamespace(monotonic=lambda: node.now))
     monkeypatch.setattr(benchmark.rclpy, "spin_once", node.spin)
     monkeypatch.setattr(
         benchmark.rclpy,
         "ok",
         lambda: (
-            failure != "shutdown" or node.origin is None or node.now - node.origin < 5
+            failure != "shutdown"
+            or node.origin is None
+            or time.monotonic() - node.origin < 0.4
         ),
     )
     parsed = SimpleNamespace(
         startup_timeout=2.0,
-        duration=20.0,
-        drain_time=1.0,
+        duration=1.0,
+        drain_time=0.12,
         tactile_hz=0.0,
         angle_feedback="query_only",
-        diagnostic_hz=1.0,
+        diagnostic_hz=10.0,
         minimum_ratio=0.9,
         angle_amplitude=0.0,
     )
@@ -861,16 +892,118 @@ def test_real_window_requires_full_duration_and_releases_events(failure, monkeyp
     assert not node.state_events and not node.command_events
     assert len(node.diagnostic_observations) == 1
     if failure is not None:
-        assert node.last_sent_at - node.origin < 5.01
+        assert node.last_sent_at - node.origin < 0.42
         if failure != "shutdown":
             assert node.last_sent_at < node.failed_at
+
+
+def test_disconnect_queued_after_baseline_blocks_first_command(monkeypatch):
+    from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
+
+    node = _OfflineWindow(None)
+
+    def spin(node, timeout_sec):
+        if node.origin is None:
+            node.spin(node, 0)
+        else:
+            node.diagnostic_observations.append(
+                _diagnostic(time.monotonic(), generation="2")
+            )
+
+    monkeypatch.setattr(benchmark.rclpy, "spin_once", spin)
+    monkeypatch.setattr(benchmark.rclpy, "ok", lambda: True)
+    parsed = benchmark._parse_args(["--duration", "1", "--drain-time", "0.01"])
+    result = benchmark._run_window(node, parsed, 50.0, (50.0,) * 6)
+    assert result.interrupted
+    assert node.sent == 0
+
+
+def test_delayed_sender_does_not_burst_to_catch_up(monkeypatch):
+    from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
+
+    now = 0.0
+    calls = []
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+        if len(calls) == 1:
+            now += 0.0009  # Wake up just before the following 1 ms slot.
+
+    def send(values):
+        calls.append(now)
+        return SimpleNamespace(user_sequence=len(calls))
+
+    monkeypatch.setattr(benchmark, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(benchmark.rclpy, "ok", lambda: True)
+    benchmark._send_window_commands(
+        SimpleNamespace(set_percent_angles=send),
+        SimpleNamespace(duration=0.005, angle_amplitude=0),
+        1000.0,
+        (50.0,) * 6,
+        0.0,
+        SimpleNamespace(is_set=lambda: False, wait=wait),
+    )
+    assert len(calls) >= 4
+    assert min(b - a for a, b in pairwise(calls)) >= 0.00074
+    assert calls[-1] < 0.005
+
+
+def test_slow_callback_does_not_block_sender_and_errors_join_the_sender(monkeypatch):
+    from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
+
+    node = _OfflineWindow(None)
+    in_callback = Event()
+    published = Event()
+
+    def send(values):
+        assert in_callback.wait(1)
+        publication = node.send(values)
+        if node.sent == 2:
+            published.set()
+        return publication
+
+    def spin(node, timeout_sec):
+        if node.origin is None or timeout_sec == 0:
+            node.spin(node, 0)
+            return
+        in_callback.set()
+        assert published.wait(1)
+        raise RuntimeError("callback error")
+
+    monkeypatch.setattr(node.command_client, "set_percent_angles", send)
+    monkeypatch.setattr(benchmark.rclpy, "spin_once", spin)
+    monkeypatch.setattr(benchmark.rclpy, "ok", lambda: True)
+    parsed = benchmark._parse_args(["--duration", "2"])
+    with pytest.raises(RuntimeError, match="callback error"):
+        benchmark._run_window(node, parsed, 50.0, (50.0,) * 6)
+    assert node.sent >= 2
+    assert not node.state_events and not node.command_events
+    assert len(node.diagnostic_observations) == 1
+
+
+def test_publisher_failure_stops_the_window_and_is_not_lost(monkeypatch):
+    from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
+
+    node = _OfflineWindow(None)
+
+    def fail(values):
+        raise RuntimeError("command rejected")
+
+    monkeypatch.setattr(node.command_client, "set_percent_angles", fail)
+    monkeypatch.setattr(benchmark.rclpy, "spin_once", node.spin)
+    monkeypatch.setattr(benchmark.rclpy, "ok", lambda: True)
+    parsed = benchmark._parse_args(["--duration", "2"])
+    with pytest.raises(RuntimeError, match="command rejected"):
+        benchmark._run_window(node, parsed, 50.0, (50.0,) * 6)
+    assert not node.state_events and not node.command_events
+    assert len(node.diagnostic_observations) == 1
 
 
 def test_window_releases_events_when_evaluation_raises(monkeypatch):
     from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
 
     node = _OfflineWindow(None)
-    monkeypatch.setattr(benchmark, "time", SimpleNamespace(monotonic=lambda: node.now))
     monkeypatch.setattr(benchmark.rclpy, "spin_once", node.spin)
     monkeypatch.setattr(benchmark.rclpy, "ok", lambda: True)
 
@@ -881,10 +1014,10 @@ def test_window_releases_events_when_evaluation_raises(monkeypatch):
     parsed = SimpleNamespace(
         startup_timeout=2.0,
         duration=1.0,
-        drain_time=1.0,
+        drain_time=0.12,
         tactile_hz=0.0,
         angle_feedback="query_only",
-        diagnostic_hz=1.0,
+        diagnostic_hz=10.0,
         minimum_ratio=0.9,
         angle_amplitude=0.0,
     )
@@ -898,16 +1031,15 @@ def test_repeated_windows_release_events_and_keep_a_fresh_counter_baseline(monke
     from linkerbot_hand_ros.examples import frequency_benchmark as benchmark
 
     node = _OfflineWindow(None)
-    monkeypatch.setattr(benchmark, "time", SimpleNamespace(monotonic=lambda: node.now))
     monkeypatch.setattr(benchmark.rclpy, "spin_once", node.spin)
     monkeypatch.setattr(benchmark.rclpy, "ok", lambda: True)
     parsed = SimpleNamespace(
         startup_timeout=2.0,
-        duration=20.0,
-        drain_time=1.0,
+        duration=1.0,
+        drain_time=0.12,
         tactile_hz=0.0,
         angle_feedback="query_only",
-        diagnostic_hz=1.0,
+        diagnostic_hz=10.0,
         minimum_ratio=0.9,
         angle_amplitude=0.0,
     )
