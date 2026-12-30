@@ -41,7 +41,7 @@ Changes after configure require deactivate/cleanup first.
 | `hop_request_id` | -1 | SDK default endpoint; manual A30 requires a known standard ID 0..0x3FE |
 | `hop_brs` | false | Outgoing HOP FD BRS; invalid with classic CAN |
 | `transport_json` | SocketCAN `can0` | Strict backend-specific JSON |
-| `command_rate_hz` | 250 | SDK continuous-command scheduling ceiling |
+| `command_rate_hz` | 0 (auto) | SDK dispatch ceiling: 2000 Hz for O30 CAN FD, 250 Hz otherwise. Positive values override it at startup. This is not the polling rate. |
 | `discrete_queue_capacity` | 16 | Bounded configuration/operation FIFO |
 | `mailbox_capacity` | 256 | Device mailbox capacity |
 | `route_queue_capacity` | 256 | Transport route queue capacity |

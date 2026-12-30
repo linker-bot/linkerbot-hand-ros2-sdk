@@ -58,7 +58,6 @@ def _driver_parameters(**overrides):
         "hop_transport": "",
         "hop_request_id": -1,
         "hop_brs": False,
-        "o30_tactile_batch_reads": True,
         "modbus_slave_id": 1,
         "modbus_matrix_rows": 0,
         "modbus_matrix_columns": 0,

@@ -50,7 +50,6 @@ POLL_RATE_PARAMETERS: Mapping[str, TelemetrySemantic] = {
 DEVICE_CONFIG_PARAMETERS = frozenset(
     {
         "command_rate_hz",
-        "o30_tactile_batch_reads",
         "modbus_slave_id",
         "modbus_matrix_rows",
         "modbus_matrix_columns",
@@ -269,14 +268,22 @@ def read_driver_configuration(
         raise ValidationError("Modbus matrix dimensions must be integers within 0..15")
     if bool(matrix_rows) != bool(matrix_columns):
         raise ValidationError("Modbus matrix dimensions must both be zero or positive")
+    command_rate = _finite_rate(
+        "command_rate_hz", read_parameter("command_rate_hz"), allow_zero=True
+    )
+    if command_rate == 0:
+        # Resolve after discovery so an explicit positive limit always wins.
+        high_rate = (
+            capabilities.model == "O30" and hop_transport is TransportKind.CAN_FD
+        )
+        command_rate = 2000.0 if high_rate else 250.0
     device_config = DeviceConfig(
         modbus_slave_id=read_parameter("modbus_slave_id"),
         modbus_matrix_size=(matrix_rows, matrix_columns) if matrix_rows else None,
-        o30_tactile_batch_reads=read_parameter("o30_tactile_batch_reads"),
         hop_request_id=None if request_id == -1 else request_id,
         hop_brs=brs,
         hop_transport=hop_transport,
-        command_rate_hz=read_parameter("command_rate_hz"),
+        command_rate_hz=command_rate,
         discrete_queue_capacity=read_parameter("discrete_queue_capacity"),
         mailbox_capacity=read_parameter("mailbox_capacity"),
         route_queue_capacity=read_parameter("route_queue_capacity"),

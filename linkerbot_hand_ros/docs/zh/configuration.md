@@ -38,7 +38,7 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 | `hop_request_id` | -1 | 沿用 SDK 默认端点；A30 手动连接须指定实际标准请求 ID（0..0x3FE） |
 | `hop_brs` | false | HOP FD 发送帧的 BRS；经典 CAN 不允许开启 |
 | `transport_json` | SocketCAN `can0` | 严格 JSON transport 配置 |
-| `command_rate_hz` | `250` | SDK 连续命令调度上限 |
+| `command_rate_hz` | `0`（自动） | SDK 连续命令调度上限：O30 CAN FD 为 2000 Hz，其余为 250 Hz。启动时显式指定正值可覆盖；此上限与轮询频率独立。 |
 | `discrete_queue_capacity` | `16` | 离散和安全配置命令的有界 FIFO 容量 |
 | `mailbox_capacity` | `256` | 设备 runtime mailbox 容量 |
 | `route_queue_capacity` | `256` | transport 路由队列容量 |
