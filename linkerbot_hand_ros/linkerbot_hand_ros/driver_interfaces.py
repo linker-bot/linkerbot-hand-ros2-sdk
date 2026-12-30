@@ -289,6 +289,7 @@ class DriverInterfaces:
                     health=health,
                     verbose=verbose,
                     driver_metrics=self._metrics.snapshot(),
+                    command_rate_hz=self._configuration.device_config.command_rate_hz,
                     generation_base=self._require_snapshot().generation_base,
                 )
                 echo = getattr(self._node, "_angle_echo", None)

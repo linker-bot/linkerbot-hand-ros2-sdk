@@ -4,6 +4,8 @@ from diagnostic_msgs.msg import DiagnosticStatus
 from linkerbot_hand import (
     AngleFeedbackPolicy,
     ChannelMetrics,
+    CommandFamily,
+    CommandFamilyMetrics,
     ConnectionState,
     DataAge,
     DataOrigin,
@@ -166,7 +168,7 @@ def test_default_diagnostics_omit_unused_channels_and_historical_detail():
     values = {item.key: item.value for item in summary.values}
     assert summary.level == detail.level
     assert len(summary.values) < len(detail.values)
-    assert "connection_generation" not in values
+    assert values["connection_generation"] == "3"
     assert "channel_angles_sequence" not in values
     assert "channel_angles_achieved_hz" in values
     assert "transport_bus_errors" in values
@@ -187,6 +189,42 @@ def test_default_diagnostics_omit_unused_channels_and_historical_detail():
         node_name="/hand", model="L6", active=True, health=idle
     )
     assert not any(item.key.startswith("channel_") for item in status.values)
+
+
+def test_angle_breakdown_and_effective_cap_match_in_both_diagnostic_modes():
+    health = replace(
+        _operational_health(),
+        command_families=(
+            CommandFamilyMetrics(
+                CommandFamily.ANGLE_TARGET, dispatched=81, superseded=4
+            ),
+            CommandFamilyMetrics(
+                CommandFamily.SPEED_SETTING, dispatched=9, superseded=2
+            ),
+        ),
+    )
+    expected = {
+        "connection_generation": "10",
+        "command_rate_hz": "725.5",
+        "command_angle_target_dispatched": "81",
+        "command_angle_target_superseded": "4",
+        "channel_angles_completed_reads": "199",
+        "channel_angles_command_feedback_samples": "73",
+    }
+    for verbose in (False, True):
+        status = build_diagnostic_status(
+            node_name="/hand",
+            model="O30",
+            active=True,
+            health=health,
+            command_rate_hz=725.5,
+            generation_base=7,
+            verbose=verbose,
+        )
+        values = {item.key: item.value for item in status.values}
+        assert len(values) == len(status.values)
+        assert expected.items() <= values.items()
+        assert ("command_speed_setting_dispatched" in values) is verbose
 
 
 def test_ros_current_failures_affect_status_but_cumulative_errors_do_not():

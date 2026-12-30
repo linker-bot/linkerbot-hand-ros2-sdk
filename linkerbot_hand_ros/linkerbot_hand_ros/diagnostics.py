@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from diagnostic_msgs.msg import DiagnosticStatus, KeyValue
-from linkerbot_hand import ConnectionState, HealthStatus, TransportMetrics
+from linkerbot_hand import (
+    CommandFamily,
+    ConnectionState,
+    HealthStatus,
+    TransportMetrics,
+)
 
 
 def _transport_counters(transport: TransportMetrics) -> list[KeyValue]:
@@ -28,6 +33,7 @@ def build_diagnostic_status(
     verbose: bool = False,
     driver_metrics=None,
     generation_base: int = 0,
+    command_rate_hz: float | None = None,
 ) -> DiagnosticStatus:
     """Default to current health and active rates; full counters are opt-in."""
     if verbose:
@@ -49,6 +55,9 @@ def build_diagnostic_status(
         status.values = [
             _value("connected", health.connected),
             _value("connection_state", health.connection_state.value),
+            _value(
+                "connection_generation", generation_base + health.connection_generation
+            ),
             _value("identity_verified", health.identity_verified),
             _value("polling_active", health.polling_active),
             _value("consecutive_errors", health.consecutive_errors),
@@ -63,6 +72,15 @@ def build_diagnostic_status(
                     _value("recent_error_message", health.recent_error.message),
                 )
             )
+        # A command may still be dispatched with angle polling turned off.
+        for metrics in health.command_families:
+            if metrics.family is CommandFamily.ANGLE_TARGET:
+                status.values.extend(
+                    (
+                        _value("command_angle_target_dispatched", metrics.dispatched),
+                        _value("command_angle_target_superseded", metrics.superseded),
+                    )
+                )
         for channel in health.channels:
             if not (channel.requested_hz or channel.paused or channel.timeouts):
                 continue
@@ -77,6 +95,18 @@ def build_diagnostic_status(
                     "paused",
                 )
             )
+            if channel.channel == "angles":
+                status.values.extend(
+                    (
+                        _value(
+                            "channel_angles_completed_reads", channel.completed_reads
+                        ),
+                        _value(
+                            "channel_angles_command_feedback_samples",
+                            channel.command_feedback_samples,
+                        ),
+                    )
+                )
         for field in health.force_fields:
             if not field.requested_hz:
                 continue
@@ -84,6 +114,8 @@ def build_diagnostic_status(
                 _value(f"force_{field.field}_{name}", getattr(field, name))
                 for name in ("requested_hz", "query_hz", "achieved_hz", "query_channel")
             )
+    if command_rate_hz is not None:
+        status.values.append(_value("command_rate_hz", command_rate_hz))
     if driver_metrics is not None:
         failed = (
             driver_metrics.latest_state_failed
