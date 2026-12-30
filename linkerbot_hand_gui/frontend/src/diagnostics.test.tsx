@@ -1,7 +1,81 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { expect, it } from 'vitest';
-import { Diagnostics } from './Panels';
+import { expect, it, vi } from 'vitest';
+import { Diagnostics, FrequencySettings } from './Panels';
+import { AngleRates, RateLimit } from './AngleRates';
 import type { Device } from './types';
+
+function angleDevice() {
+  return {
+    generation: '8',
+    connection: { angles_hz: 500, command_rate_hz: 0, angle_echo_test: true },
+    diagnostics: {
+      source: 'ros2', age_s: .2,
+      angle_rates: { dispatch_hz: 241.2, feedback_hz: 240.8, read_hz: 239.4 },
+      values: {
+        connection_generation: '8', connected: 'True', command_rate_hz: '250',
+        command_angle_target_superseded: '127', channel_angles_achieved_hz: '480.2',
+        'angle_echo_test.achieved_hz': '241.1', 'angle_echo_test.running': 'true',
+      },
+    },
+  } as unknown as Device;
+}
+
+it('keeps the fixed-pose test stoppable while showing live angle feedback', () => {
+  const device = angleDevice();
+  device.connection.angle_echo_configurable = true;
+  const send = vi.fn();
+  const render = () => renderToStaticMarkup(
+    <FrequencySettings device={device} connected send={send} notify={vi.fn()} />
+  );
+  const html = render();
+  expect(html).toContain('自适应固定姿态收发测试');
+  expect(html).toContain('每条确认后再发下一条');
+  expect(html).toContain('角度平均目标 500 Hz');
+  expect(html).toContain('角度总反馈 480.2 Hz');
+  expect(html).toContain('checked=""');
+  expect(html).not.toContain('disabled=""');
+  device.diagnostics!.values!.channel_angles_achieved_hz = '490.5';
+  expect(render()).toContain('角度总反馈 490.5 Hz');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('separates dispatch, command samples, reads, replacements and test completions', () => {
+  const device = angleDevice();
+  const html = renderToStaticMarkup(<AngleRates device={device} connected />);
+  for (const value of ['241.2 Hz', '240.8 Hz', '239.4 Hz', '>127<', '241.1 Hz', '250 Hz', '超过下发上限'])
+    expect(html).toContain(value);
+  expect(html).not.toContain('480.2');
+  const edit = renderToStaticMarkup(<RateLimit device={device} connected target={250} />);
+  expect(edit).not.toContain('超过下发上限');
+});
+
+it('does not substitute an automatic sentinel or requested rate for missing observations', () => {
+  const device = angleDevice();
+  delete device.diagnostics;
+  const render = () => renderToStaticMarkup(<AngleRates device={device} connected />);
+  expect(render()).not.toContain('0 Hz');
+  expect(render()).not.toContain('超过下发上限');
+  device.connection.command_rate_hz = 300;
+  expect(render()).toContain('300 Hz');
+  expect(render()).toContain('超过下发上限');
+});
+
+it('hides previous test results, disconnected and stale rates, and mismatched generations', () => {
+  const device = angleDevice();
+  const render = (connected = true) => renderToStaticMarkup(<AngleRates device={device} connected={connected} />);
+  expect(render(false)).not.toContain('241.2 Hz');
+  device.diagnostics!.values!['angle_echo_test.running'] = 'false';
+  expect(render()).not.toContain('241.1 Hz');
+  device.diagnostics!.age_s = 3.2;
+  expect(render()).not.toContain('241.2 Hz');
+  device.diagnostics!.age_s = .1;
+  device.diagnostics!.values!.connection_state = 'reconnecting';
+  expect(render()).not.toContain('241.2 Hz');
+  device.diagnostics!.values!.connection_state = 'connected';
+  device.generation = '9';
+  expect(render()).not.toContain('241.2 Hz');
+  expect(render()).not.toContain('>127<');
+});
 
 it('shows a paused SDK channel and leaves an unknown bus counter unavailable', () => {
   const device = { diagnostics: { values: { transport: { bus_errors: null }, channels: [{ channel: 'angles', requested_hz: 100, achieved_hz: 0, timeouts: 3, missed_deadlines: 0, paused: true }] } } } as unknown as Device;

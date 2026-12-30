@@ -47,10 +47,36 @@ export function selectedJoints(joints: Joint[], finger: string) {
   return joints.map((joint,index)=>({joint,index})).filter(({joint})=>finger==='all'||joint.name.split('_')[0]===finger);
 }
 
+/** Keep snapshots from an old device or connection out of all live rate views. */
+export function liveDiagnostics(device: Device) {
+  const d = device.diagnostics, values = d?.values;
+  if (device.detail === false || !values || !finite(d.age_s) || d.age_s < 0 || d.age_s > 3) return;
+  if (String(values.connected).toLowerCase() === 'false' ||
+      (values.connection_state != null && String(values.connection_state).toLowerCase() !== 'connected') ||
+      String(values.identity_verified).toLowerCase() === 'false') return;
+  if (values.connection_generation != null &&
+      [device.description?.connection_generation, device.generation].some(generation =>
+        generation != null && String(values.connection_generation) !== String(generation))) return;
+  return d;
+}
+
+export function rateNumber(v: unknown) {
+  const n = typeof v === 'string' && v.trim() ? Number(v) : v;
+  return finite(n) && n >= 0 ? n : undefined;
+}
+
+export function commandLimit(device: Device) {
+  const d = liveDiagnostics(device);
+  if (device.detail === false || (!d && device.diagnostics?.source)) return;
+  // A zero launch parameter requests automatic selection, not a zero Hz cap.
+  const limit = rateNumber(d?.values?.command_rate_hz ?? device.connection?.command_rate_hz);
+  return limit !== undefined && limit > 0 ? limit : undefined;
+}
+
 /** Backend completion rates only; never substitute requested settings. */
 export function actualRates(device: Device): { angles: string; force: string; note: string } {
-  const d=device.diagnostics, values=d?.values;
-  if(!d?.source || !values || !finite(d.age_s) || d.age_s>3 || device.detail===false)
+  const d=liveDiagnostics(device), values=d?.values;
+  if(!d?.source || !values || !finite(d.age_s))
     return {angles:'—',force:'—',note:'等待有效通信诊断；不是请求设置频率'};
   const number=(v:unknown)=>finite(v)?v:typeof v==='string'&&v.trim()!==''?Number(v):NaN;
   const channels=Array.isArray(values.channels) ? values.channels as {channel:string;achieved_hz:number;requested_hz?:number}[] :
@@ -61,5 +87,5 @@ export function actualRates(device: Device): { angles: string; force: string; no
   const force=(enabled.length?enabled:tactile).map(c=>c.achieved_hz).filter(finite);
   const show=(n:number)=>Number(n.toFixed(1)).toString();
   const lo=Math.min(...force),hi=Math.max(...force);
-  return {angles:angle&&finite(angle.achieved_hz)?show(angle.achieved_hz):'—',force:force.length?(lo===hi?show(lo):`${show(lo)}–${show(hi)}`):'—',note:`后端查询完成频率 · 诊断 ${d.age_s.toFixed(1)} 秒前更新；多触觉通道显示范围，不累加`};
+  return {angles:angle&&finite(angle.achieved_hz)?show(angle.achieved_hz):'—',force:force.length?(lo===hi?show(lo):`${show(lo)}–${show(hi)}`):'—',note:`角度为有效反馈率，含策略采纳的命令回传和主动查询；多触觉通道显示范围，不累加 · 诊断 ${d.age_s.toFixed(1)} 秒前更新`};
 }

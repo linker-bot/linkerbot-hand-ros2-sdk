@@ -417,7 +417,7 @@ function App() {
       <main id="workspace" className="main">
         <div className="breadcrumb">工作空间 / 灵巧手 / {device ? title(device) : '等待设备'}</div>
         <div className="page-heading"><div className="heading-title"><h1>{device ? title(device) : '连接你的灵巧手'}</h1><p className="mono">{device?.id || '设备连接后，会出现在左侧工作区'}</p></div>
-          {device && <div className="heading-metadata"><div><label>连接接口</label><strong>{connection(device)}</strong></div><div><label>实际协议</label><strong>{protocol(device)}</strong></div><div><label>控制通道</label><strong>{device.description?.joints.length ?? '—'} 个</strong></div><div><label>角度 / 触觉实际频率</label><strong title={measured?.note}>{gateway.connected ? measured?.angles : '—'} / {gateway.connected ? measured?.force : '—'} Hz</strong></div></div>}
+          {device && <div className="heading-metadata"><div><label>连接接口</label><strong>{connection(device)}</strong></div><div><label>实际协议</label><strong>{protocol(device)}</strong></div><div><label>控制通道</label><strong>{device.description?.joints.length ?? '—'} 个</strong></div><div><label>角度反馈 / 触觉实测</label><strong title={measured?.note}>{gateway.connected ? measured?.angles : '—'} / {gateway.connected ? measured?.force : '—'} Hz</strong></div></div>}
           <button className="button refresh" onClick={gateway.refresh}>刷新状态</button></div>
         {gateway.runtime.error && <p className="notice" role="alert">{gateway.runtime.error}</p>}
         {!!gateway.runtime.diagnostics.length && <details className="footnote"><summary>连接诊断（{gateway.runtime.diagnostics.length}）</summary>{gateway.runtime.diagnostics.map((text, i) => <p key={i}>{text}</p>)}</details>}

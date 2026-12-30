@@ -106,6 +106,53 @@ def test_diagnostics_are_routed_to_exact_driver_endpoint_only():
     assert not b.diagnostics
 
 
+def test_angle_rates_follow_real_diagnostics_not_browser_updates():
+    from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+    from linkerbot_hand_gui.store import StateStore
+
+    now = 1.0
+    store = StateStore(clock=lambda: now)
+    device = store.add("/left", None)
+    bridge = SimpleNamespace(store=store, bindings={device.name: None})
+
+    def observe(sent, feedback, reads, **extra):
+        values = {
+            "connected": "True",
+            "connection_generation": "1",
+            "command_angle_target_dispatched": str(sent),
+            "channel_angles_command_feedback_samples": str(feedback),
+            "channel_angles_completed_reads": str(reads),
+            **extra,
+        }
+        status = DiagnosticStatus(
+            name="/left: hand_driver",
+            values=[KeyValue(key=k, value=v) for k, v in values.items()],
+        )
+        RosBridge._diagnostics(bridge, DiagnosticArray(status=[status]))
+        return device.diagnostics["angle_rates"]
+
+    assert observe(10, 8, 5) == {}
+    now += 0.5
+    rates = observe(130, 127, 12)
+    assert rates == {"dispatch_hz": 240, "feedback_hz": 238, "read_hz": 14}
+    now += 0.1
+    assert store.snapshot("observer")[0]["diagnostics"]["angle_rates"] == rates
+    now += 0.9
+    # A counter reset is unknown, a real zero delta is valid.
+    assert observe(130, 0, 13) == {"dispatch_hz": 0, "read_hz": 1}
+    now += 1
+    assert observe(131, 2, 14, connection_generation="2") == {}
+    now += 1
+    assert observe(132, 3, 15, connection_generation="2", connected="False") == {}
+    now += 1
+    assert observe(133, 4, 16, connection_generation="2") == {}
+    now += 4
+    assert observe(134, 5, 17, connection_generation="2") == {}
+    store.invalidate(device)
+    now += 1
+    assert observe(135, 6, 18, connection_generation="2") == {}
+
+
 @pytest.mark.parametrize("count", [0, 1])
 def test_incomplete_parameter_read_cannot_write_rates(count):
     calls = []

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Device, Send } from './types';
 import { finite, format, jointLabel, modelAsset } from './data';
 import { faultSummary } from './faultSummary';
-import { channelColor, linePath, palette, toPercent, selectedJoints, actualRates } from './trends';
+import { channelColor, linePath, palette, toPercent, selectedJoints, actualRates, liveDiagnostics } from './trends';
+import { AngleRates } from './AngleRates';
 
 export function AngleChart({ device, percent = false, finger = 'all' }: { device: Device; percent?: boolean; finger?:string }) {
   const channels = selectedJoints(device.description?.joints || [],finger);
@@ -35,6 +36,7 @@ export function TactileChart({ device, selected, finger }: {device:Device;select
 
 export function Diagnostics({device, connected = true}:{device:Device; connected?:boolean}) {
   const d=device.diagnostics, values=d?.values || {};
+  const live = connected && liveDiagnostics(device);
   const transport=(values.transport || {}) as Record<string,unknown>;
   const metric=(name:string)=>transport[name] ?? values[`transport_${name}`];
   const channels=(values.channels || Object.keys(values).filter(k=>/^channel_.+_requested_hz$/.test(k)).map(k=>{
@@ -43,8 +45,13 @@ export function Diagnostics({device, connected = true}:{device:Device; connected
   })) as {channel:string;requested_hz:number;achieved_hz:number;timeouts:number;missed_deadlines:number;paused?:boolean}[];
   return <section className="surface info-panel"><h2>通信诊断</h2><p className="muted">{d?.source ? `${d.source} · 更新于 ${format(d.age_s)} 秒前` : '等待后端诊断'} {d?.age_s && d.age_s>3 ? ' · 数据已过期' : ''}</p>
     <dl>{[['发送帧',metric('tx_frames')],['接收帧',metric('rx_frames')],['发送字节',metric('tx_bytes')],['接收字节',metric('rx_bytes')],['传输路径丢弃帧',metric('dropped_frames')],['总线错误',metric('bus_errors')],['路由未命中',metric('route_misses')],['连续错误',values.consecutive_errors],['最近错误',typeof values.recent_error==='object' ? JSON.stringify(values.recent_error) : values.recent_error_message ?? values.recent_error]].map(([label,value])=><div className="diagnostic-metric" key={String(label)}><dt>{String(label)}</dt><dd>{value===undefined || value===null || value==='none' ? '未提供' : String(value)}</dd></div>)}</dl>
-    {channels.length>0 && <div className="diagnostic-channels">{channels.map(c=><p key={c.channel}>{c.channel}：请求 {format(c.requested_hz)} Hz / 完成 {format(c.achieved_hz)} Hz · 超时 {c.timeouts} · 错过调度 {c.missed_deadlines}{c.paused ? ' · 已暂停：主动读取或重新应用查询频率后重试' : ''}</p>)}</div>}
+    {channels.length>0 && <div className="diagnostic-channels">{channels.map(c=><p key={c.channel}>
+      {c.channel}：请求 {format(c.requested_hz)} Hz /
+      完成 {live ? format(c.achieved_hz) : '—'} Hz · 超时 {c.timeouts} · 错过调度 {c.missed_deadlines}
+      {c.paused ? ' · 已暂停：主动读取或重新应用查询频率后重试' : ''}
+    </p>)}</div>}
     {device.faults?.message && <div className="diagnostic-channels"><h3>设备故障</h3><p>{faultSummary(device, connected)}</p><dl>{Object.entries(device.faults.values || {}).filter(([key])=>!['sequence','collected_at.sec','collected_at.nanosec'].includes(key)).map(([key,value])=><div key={key}><dt>{jointLabel(key)}</dt><dd>{value}</dd></div>)}</dl></div>}
+    <AngleRates device={device} connected={connected} />
     <details><summary>当前诊断数据</summary><pre>{JSON.stringify(values,null,2)}</pre></details><p className="footnote">完整调试计数按需设置驱动参数 diagnostics_verbose=true。累计计数来自后端；共享传输可能包含同通道其他设备，丢弃计数不等于总线丢帧率。未提供的指标不填零。</p>
   </section>;
 }
@@ -93,11 +100,27 @@ export function FrequencySettings({device,connected,send,notify}:{device:Device;
       if(device.epoch!==current.current.device.epoch)return;
       const r=await send(device,'angle_echo_test',{enabled,renew:0});
       if(r.ok&&enabled&&device.epoch===current.current.device.epoch)setStart(r.request_id);
-      notify(r.ok?(enabled?'当前角度收发测试已开启':'收发测试已停止，恢复纯查询'):r.error||'设置失败');
+      notify(r.ok?(enabled?'固定姿态收发测试已开启':'收发测试已停止，保留原查询设置'):r.error||'设置失败');
     }finally{setBusy(false)}
   };
-  const echoError=device.diagnostics?.values?.['angle_echo_test.error'];
+  const echoError=connected && liveDiagnostics(device)?.values?.['angle_echo_test.error'];
   const measured=actualRates(device);
 
-  return <section className="surface info-panel"><h2>角度收发测试</h2><label className="actual-frequency"><input type="checkbox" aria-label="自适应当前角度收发测试" checked={echo} disabled={busy||!connected||device.busy||!device.connection.angle_echo_configurable||(!echo&&(!supported||!device.ready||device.paused))} onChange={e=>void toggleEcho(e.target.checked)}/> 自适应当前角度收发测试</label><p className="muted">默认关闭。开启后持续发送最新实测角度并使用回传；最多一条命令在途，不积压目标。测试目标频率跟随已应用的角度请求频率 {format(device.connection.angles_hz)} Hz；实际完成频率取决于 SDK 调度及设备回传。仅设备声明角度命令返回实测状态时可开启。ADAPTIVE 策略会在需要时补充角度查询。此操作会发送真实位置命令；手动控制需先关闭测试。断连或离开本设备后，5 秒续租到期即停止继续发送；不保存 Flash。</p>{echo&&<p className="muted">测试命令确认：{format(Number(device.diagnostics?.values?.['angle_echo_test.achieved_hz']))} Hz；下方角度总频率包括命令回传和自适应补充查询。</p>}{Boolean(echoError)&&<p className="error">收发测试：{String(echoError)}</p>}<p className="actual-frequency" title={measured.note}>实际完成频率：角度 {connected?measured.angles:'—'} Hz / 触觉 {connected?measured.force:'—'} Hz</p><p className="muted">请求设置：角度 {format(device.connection.angles_hz)} Hz / 默认触觉 {format(device.connection.force_hz)} Hz</p><p className="muted">查询频率请在「状态与轮询」中设置。</p>{Boolean(device.connection.polling_uncertain)&&<p className="error">上次查询设置未确认，请重新设置或等待后端确认。</p>}</section>;
+  return <section className="surface info-panel">
+    <h2>角度收发测试</h2>
+    <label className="actual-frequency">
+      <input type="checkbox" aria-label="自适应固定姿态收发测试" checked={echo}
+        disabled={busy || !connected || device.busy || !device.connection.angle_echo_configurable ||
+          (!echo && (!supported || !device.ready || device.paused))}
+        onChange={e => void toggleEcho(e.target.checked)} /> 自适应固定姿态收发测试
+    </label>
+    <p className="muted">开启时记录实测姿态，本轮重复发送同一组角度，每条确认后再发下一条。实测反馈仍实时更新，驱动定期检查反馈和姿态偏移，不用新读数改写目标。</p>
+    <p className="muted">默认关闭。仅支持角度命令返回实测状态的设备。测试会发送真实位置命令，手动控制前需关闭测试。断连或离开本设备后，5 秒续租到期即停止继续发送；不保存 Flash。</p>
+    {Boolean(echoError) && <p className="error">收发测试：{String(echoError)}</p>}
+    <p className="actual-frequency" title={measured.note}>角度总反馈 {connected ? measured.angles : '—'} Hz / 实际触觉 {connected ? measured.force : '—'} Hz</p>
+    <p className="muted">角度平均目标 {format(device.connection.angles_hz)} Hz / 默认触觉目标 {format(device.connection.force_hz)} Hz。可在「状态与轮询」调整。测试中若确认稍有延迟，后续发送间隔可能缩短；长时间停顿后不补发。</p>
+    <AngleRates device={device} connected={connected} />
+    <p className="muted">自适应模式会在命令反馈不足时补查。角度总反馈包含补查结果，不等于命令下发频率。</p>
+    {Boolean(device.connection.polling_uncertain) && <p className="error">上次查询设置未确认，请重新设置或等待后端确认。</p>}
+  </section>;
 }

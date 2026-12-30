@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { ageText, finite, format, jointLabel, regionPeak, stallLabels, tactileRegions } from './data';
 import { faultSummary } from './faultSummary';
+import { RateLimit } from './AngleRates';
+import { liveDiagnostics } from './trends';
 import type { Device, Send } from './types';
 
 type Row = { key: string; label: string; rate?: string };
@@ -40,8 +42,8 @@ export function telemetryRows(device: Device) {
 }
 
 function achieved(device: Device, key: string) {
-  const d = device.diagnostics;
-  if (!finite(d?.age_s) || d.age_s > 3) return '—';
+  const d = liveDiagnostics(device);
+  if (!d) return '—';
   const field = key.startsWith('force_');
   const description = device.description;
   const shared = description?.protocol === 'hop' ||
@@ -155,6 +157,8 @@ export function TelemetryPanel({ device, connected, send, notify }: Props) {
   return <div className="telemetry-grid">
     <section className="surface telemetry-rates">
       <div className="surface-header"><h2>采样频率</h2><span className="muted">0 Hz 关闭轮询</span></div>
+      <RateLimit device={device} connected={connected}
+        target={drafts.angles_hz === undefined ? connection.angles_hz : Number(drafts.angles_hz)} />
       <div className="rate-grid rate-caption"><span>状态通道</span><span>请求 Hz</span><span>实测 Hz</span></div>
       {rows.map(r => {
         const key = r.rate, value = key && connection[key];

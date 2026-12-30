@@ -261,6 +261,7 @@ class StateStore:
         device.history.clear()
         device.statuses.clear()
         device.interfaces = {}
+        device.diagnostics.clear()
         device.faults.clear()
         device.generation = None
         device.last_publication = None
