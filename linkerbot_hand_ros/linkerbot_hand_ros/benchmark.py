@@ -111,6 +111,7 @@ class BenchmarkResult:
     reasons: tuple[str, ...]
     bus_error_delta: int | None = None
     interrupted: bool = False
+    superseded_ratio: float | None = None
 
 
 def evaluate_measurements(
@@ -175,6 +176,7 @@ def evaluate_measurements(
     superseded = sum(
         HandCommandStatus.STAGE_SUPERSEDED in record.transitions for record in records
     )
+    superseded_ratio = superseded / len(accepted) if accepted else None
     publish_to_receive, invalid_publish_to_receive = _latency_stats(
         (record.publisher_at, record.driver_received_at) for record in received
     )
@@ -317,6 +319,11 @@ def evaluate_measurements(
         )
     if failed:
         reasons.append(f"存在 {failed} 个 FAILED 命令")
+    if superseded_ratio is not None and superseded_ratio > 0.01:
+        reasons.append(
+            f"SUPERSEDED 命令覆盖率 {superseded_ratio:.4%} "
+            f"({superseded}/{len(accepted)}) 超过 1%"
+        )
     for label, invalid in (
         ("发布到驱动接收", invalid_publish_to_receive),
         ("驱动接收到 SDK 接受", invalid_receive_to_accept),
@@ -352,6 +359,7 @@ def evaluate_measurements(
         publish_to_dispatch_latency=publish_to_dispatch,
         failed_commands=failed,
         superseded_commands=superseded,
+        superseded_ratio=superseded_ratio,
         reasons=tuple(reasons),
         interrupted=interrupted or connection_failed,
         bus_error_delta=(

@@ -203,7 +203,7 @@ class DriverInterfaces:
         capabilities = self._profile_for_generation(
             self._device(), snapshot.connection_generation
         )
-        if capabilities is None:
+        if capabilities is None or not self._node.context.ok():
             return
         source = getattr(snapshot.angles, "_source", None)
         publications = self._require_snapshot().publish_snapshot(
@@ -222,15 +222,26 @@ class DriverInterfaces:
     def _profile_for_generation(
         device: HandDevice, generation: int
     ) -> DeviceCapabilities | None:
+        current = getattr(device, "_profile_for_generation", None)
+        if current is not None:
+            return current(generation)
         capabilities = device._get_profile()
         if device.get_snapshot().connection_generation != generation:
             return None
         return capabilities
 
     def _record_state_error(self, error: Exception) -> None:
-        self._metrics.record_state_error(error)
+        if self._node.context.ok():
+            self._metrics.record_state_error(error)
+            self._report_publication_error("cached state", error)
+
+    def _report_publication_error(self, name: str, error: Exception) -> None:
+        # SIGINT can invalidate the context between the last check and publish(),
+        # before the lifecycle owner has a chance to drain its workers.
+        if not self._node.context.ok():
+            return
         self._node.get_logger().error(
-            f"cached state publication failed: {self._error_text(error)}",
+            f"{name} publication failed: {self._error_text(error)}",
             throttle_duration_sec=5.0,
         )
 
@@ -244,16 +255,13 @@ class DriverInterfaces:
                 device = self._device()
                 generation = device.get_snapshot().connection_generation
                 capabilities = self._profile_for_generation(device, generation)
-                if capabilities is None:
+                if capabilities is None or not self._node.context.ok():
                     return
                 self._require_snapshot().publish_description_if_changed(
                     capabilities, connection_generation=generation
                 )
             except Exception as error:
-                self._node.get_logger().error(
-                    f"capability publication failed: {self._error_text(error)}",
-                    throttle_duration_sec=5.0,
-                )
+                self._report_publication_error("capability", error)
 
     def publish_command_status(self) -> None:
         if not self._is_active() or self.commands is None:
@@ -261,10 +269,7 @@ class DriverInterfaces:
         try:
             self.commands.publish_updates()
         except Exception as error:
-            self._node.get_logger().error(
-                f"command status publication failed: {self._error_text(error)}",
-                throttle_duration_sec=5.0,
-            )
+            self._report_publication_error("command status", error)
 
     def publish_diagnostics(self) -> None:
         """Read the latest SDK caches independently of ROS state publication."""
@@ -284,6 +289,7 @@ class DriverInterfaces:
                     health=health,
                     verbose=verbose,
                     driver_metrics=self._metrics.snapshot(),
+                    command_rate_hz=self._configuration.device_config.command_rate_hz,
                     generation_base=self._require_snapshot().generation_base,
                 )
                 echo = getattr(self._node, "_angle_echo", None)
@@ -331,12 +337,10 @@ class DriverInterfaces:
                         verbose=verbose,
                     )
                 )
-                self.diagnostic_publisher.publish(message)
+                if self._node.context.ok():
+                    self.diagnostic_publisher.publish(message)
             except Exception as error:
-                self._node.get_logger().error(
-                    f"diagnostic publication failed: {self._error_text(error)}",
-                    throttle_duration_sec=5.0,
-                )
+                self._report_publication_error("diagnostic", error)
 
     def cancel_active_timers(self) -> None:
         errors: list[BaseException] = []

@@ -48,7 +48,11 @@ export interface CommandStatus {
 export interface Device {
   interfaces?: { services: string[]; topics: string[]; writers: Record<string, Range[]>; channels: Record<string, string[]> };
   faults?: { level?: number; message?: string; values?: Record<string,string>; age_s?: number };
-  tactile_history?: import("./trends").Trace[]; diagnostics?: { source?: string; age_s?: number; values?: Record<string, unknown>; message?: string };
+  tactile_history?: import("./trends").Trace[];
+  diagnostics?: {
+    source?: string; age_s?: number; values?: Record<string, unknown>; message?: string;
+    angle_rates?: { dispatch_hz?: number; feedback_hz?: number; read_hz?: number };
+  };
   detail?: boolean; id: string; epoch: string; generation: string | null; ready: boolean; paused: boolean; busy: boolean;
   description: DeviceDescription | null; device_info?: DeviceInfo | null; model: Model;
   target: number[] | null;

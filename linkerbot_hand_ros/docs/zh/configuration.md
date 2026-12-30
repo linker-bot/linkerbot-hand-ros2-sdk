@@ -38,7 +38,7 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 | `hop_request_id` | -1 | 沿用 SDK 默认端点；A30 手动连接须指定实际标准请求 ID（0..0x3FE） |
 | `hop_brs` | false | HOP FD 发送帧的 BRS；经典 CAN 不允许开启 |
 | `transport_json` | SocketCAN `can0` | 严格 JSON transport 配置 |
-| `command_rate_hz` | `250` | SDK 连续命令调度上限 |
+| `command_rate_hz` | `0`（自动） | SDK 连续命令调度上限：O30 CAN FD 为 2000 Hz，其余为 250 Hz。启动时显式指定正值可覆盖；此上限与轮询频率独立。 |
 | `discrete_queue_capacity` | `16` | 离散和安全配置命令的有界 FIFO 容量 |
 | `mailbox_capacity` | `256` | 设备 runtime mailbox 容量 |
 | `route_queue_capacity` | `256` | transport 路由队列容量 |
@@ -63,7 +63,10 @@ configure 后不能修改以下参数，需先 deactivate/cleanup：
 设备 BRS 寄存器与主机发帧的 `hop_brs` 独立，仅修改寄存器不会改变主机发送策略。
 经典 CAN 要求关闭 BRS。
 
-手动收发测试仍使用 `angle_echo_test`。Web 显式启动时会同时传入 `angle_echo_renew`
+手动开启 `angle_echo_test` 时固定本轮实测姿态，逐条等待确认。没有独立 ACK 的设备须等到新的命令反馈。
+每 50 毫秒核对实测反馈；任一轴偏差超过该轴量程的 7/255（O30 为 7 个原始计数）即停止。
+启动时和每 500 毫秒检查通信异常与缓存中的新鲜故障，未开启故障轮询时不会额外查询。续租不更换目标。
+Web 显式启动时会同时传入 `angle_echo_renew`
 会话标识，心跳只续租对应的活动会话，迟到的心跳不能重新启动已停止的测试。
 取消会阻止新命令提交，已在途的命令仍可能完成。
 

@@ -26,7 +26,6 @@ def _parameters(**overrides):
         "hop_transport": "",
         "hop_request_id": -1,
         "hop_brs": False,
-        "o30_tactile_batch_reads": True,
         "modbus_slave_id": 1,
         "modbus_matrix_rows": 0,
         "modbus_matrix_columns": 0,
@@ -82,19 +81,21 @@ def _parameters(**overrides):
     return values
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_o30_tactile_batch_option_reaches_sdk_configuration(enabled):
+@pytest.mark.parametrize(
+    ("model", "wire", "limit", "expected"),
+    [
+        ("O30", "", 0.0, 2000.0),
+        ("O30", "can_fd", 250.0, 250.0),
+        ("O30", "can", 0.0, 250.0),
+        ("L6", "", 0.0, 250.0),
+        ("L6", "", 60.0, 60.0),
+    ],
+)
+def test_command_ceiling_respects_explicit_limits(model, wire, limit, expected):
     config = read_driver_configuration(
-        _parameters(model="O30", o30_tactile_batch_reads=enabled).__getitem__
+        _parameters(model=model, hop_transport=wire, command_rate_hz=limit).__getitem__
     )
-    assert config.device_config.o30_tactile_batch_reads is enabled
-
-
-def test_o30_tactile_batch_option_rejects_non_boolean():
-    with pytest.raises(ValidationError, match="o30_tactile_batch_reads"):
-        read_driver_configuration(
-            _parameters(model="O30", o30_tactile_batch_reads=1).__getitem__
-        )
+    assert config.device_config.command_rate_hz == expected
 
 
 def test_configuration_uses_declared_sdk_capabilities_as_source_of_truth():

@@ -1,7 +1,7 @@
 # Model differences
 
 Models share the same ROS messages and client; endpoints follow device capabilities. Start with the feature guide for your model.
-All models use the [paired Hand and Transport 2.1.0 SDKs](quick_start.md#native-sdk-wheels).
+All models use the [paired Hand and Transport 2.1.1 SDKs](quick_start.md#native-sdk-wheels).
 
 | Model | Joints | Bus | Features |
 | --- | ---: | --- | --- |

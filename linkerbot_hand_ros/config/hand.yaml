@@ -7,7 +7,7 @@ linkerbot_hand:
     hop_request_id: -1  # -1 keeps the SDK endpoint default.
     hop_brs: false
     transport_json: '{"backend":"socketcan","channel":"can0"}'
-    command_rate_hz: 250.0
+    command_rate_hz: 0.0  # Auto: 2000 for O30 CAN FD, 250 otherwise.
     discrete_queue_capacity: 16
     mailbox_capacity: 256
     route_queue_capacity: 256

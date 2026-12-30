@@ -97,6 +97,45 @@ _OBSERVED_TOPICS = (
 )
 
 
+def _angle_rates(previous, values, now):
+    """Differentiate driver counters once per diagnostic, never per Web frame."""
+    before = previous.get("values", {})
+    elapsed = now - previous.get("received_at", now)
+    # A stale interval, reconnect or polling change needs a new baseline.
+    if (
+        not 0 < elapsed <= 3
+        or not values.get("connection_generation")
+        or any(
+            v.get("connected", "").lower() != "true"
+            or v.get("connection_state", "connected").lower() != "connected"
+            or v.get("identity_verified", "true").lower() != "true"
+            for v in (before, values)
+        )
+        or any(
+            before.get(key) != values.get(key)
+            for key in (
+                "connection_generation",
+                "channel_angles_requested_hz",
+                "angle_echo_test.running",
+            )
+        )
+    ):
+        return {}
+    rates = {}
+    for name, key in (
+        ("dispatch_hz", "command_angle_target_dispatched"),
+        ("feedback_hz", "channel_angles_command_feedback_samples"),
+        ("read_hz", "channel_angles_completed_reads"),
+    ):
+        try:
+            start, end = int(before[key]), int(values[key])
+        except (KeyError, ValueError):
+            continue
+        if 0 <= start <= end < 2**64:
+            rates[name] = (end - start) / elapsed
+    return rates
+
+
 def remember_rates(saved, current):
     """Keep the last enabled configuration of each group, including its zeros.
 
@@ -306,20 +345,25 @@ class RosBridge(Node):
                     attribute = "faults"
                 else:
                     continue
-                if root in self.bindings and root in self.store.devices:
-                    setattr(
-                        self.store.devices[root],
-                        attribute,
-                        {
-                            "source": "ros2",
-                            "level": int.from_bytes(status.level, "little")
-                            if isinstance(status.level, bytes)
-                            else int(status.level),
-                            "message": status.message,
-                            "values": {item.key: item.value for item in status.values},
-                            "received_at": self.store.clock(),
-                        },
+                if root not in self.bindings or root not in self.store.devices:
+                    continue
+                device = self.store.devices[root]
+                now = self.store.clock()
+                values = {item.key: item.value for item in status.values}
+                sample = {
+                    "source": "ros2",
+                    "level": int.from_bytes(status.level, "little")
+                    if isinstance(status.level, bytes)
+                    else int(status.level),
+                    "message": status.message,
+                    "values": values,
+                    "received_at": now,
+                }
+                if attribute == "diagnostics":
+                    sample["angle_rates"] = _angle_rates(
+                        device.diagnostics, values, now
                     )
+                setattr(device, attribute, sample)
 
     def refresh_graph(self):
         available = {}

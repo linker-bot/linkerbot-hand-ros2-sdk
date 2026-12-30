@@ -3,7 +3,7 @@
 English | [简体中文](README_zh.md)
 
 Control L6, O6, O6B, L20Lite, L20, L30, O30 and A30 hands through ROS 2 topics and services.
-Install Hand and Transport 2.1.0 from PyPI or matching local wheels with the native Hand bindings.
+Install Hand and Transport 2.1.1 from PyPI or matching local wheels with the native Hand bindings.
 Each driver owns one SDK `HandDevice` for connection, polling and scheduling.
 Applications use ROS interfaces without opening CAN again.
 

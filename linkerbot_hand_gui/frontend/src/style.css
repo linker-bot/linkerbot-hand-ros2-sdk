@@ -166,6 +166,15 @@
 .hand-poses { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; }
 .hand-poses .button { min-height: 32px; padding: 4px 12px; }
 .heading-metadata strong, .rate-grid, .actual-frequency { font-variant-numeric: tabular-nums; }
+.angle-rates { margin-block: 18px; }
+.rate-limit { font-size: 13px; color: var(--muted); }
+.rate-limit strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rate-limit.exceeded strong, .rate-limit.exceeded span { color: #84410f; }
+.rate-limit.exceeded span { display: block; }
+.angle-rates dl { grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 12px; margin: 12px 0; }
+.angle-rates dl > div { min-width: 0; padding-block: 9px; border-top: 1px solid var(--line); }
+.angle-rates dt small { display: block; font-size: 11px; }
+.angle-rates dd { font-variant-numeric: tabular-nums; font-size: 15px; padding-top: 5px; }
 /* Leave room for changing Hz values without moving the other header fields. */
 @media (min-width: 701px) {
   .heading-metadata > div:last-child strong { min-width: 20ch; }

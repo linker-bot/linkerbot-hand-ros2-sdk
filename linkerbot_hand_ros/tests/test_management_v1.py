@@ -243,7 +243,7 @@ def test_o6_save_parameters_service_tracks_acknowledged_operation(monkeypatch):
         ("stall_hold_currents", CommandSemantic.STALL_HOLD_CURRENTS),
     ],
 )
-@pytest.mark.parametrize("model", ["o6", "l20lite"])
+@pytest.mark.parametrize("model", ["o6", "l20lite", "o30"])
 def test_stall_write_uses_current_semantics_without_waiting(
     name,
     semantic,

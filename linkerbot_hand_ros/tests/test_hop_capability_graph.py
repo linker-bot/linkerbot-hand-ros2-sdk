@@ -109,7 +109,6 @@ def test_hop_driver_and_default_client_expose_only_supported_objects(model):
             "get_configured_accelerations",
             "get_torques_limits",
             "get_motion_times",
-            "set_stall_thresholds",
         }
         if model == "O30":
             assert commands.isdisjoint(unsupported_commands | {"torques"})
@@ -127,6 +126,8 @@ def test_hop_driver_and_default_client_expose_only_supported_objects(model):
             )
             assert f"{root}/set_stall_detection_times" in services
             assert f"{root}/set_stall_hold_currents" in services
+            assert f"{root}/set_stall_thresholds" in services
+            assert f"{root}/get_stall_thresholds" in services
             for name in ("torques_hz", "voltage_hz"):
                 assert not driver.set_parameters_atomically(
                     [Parameter(name, value=1.0)]
@@ -140,6 +141,9 @@ def test_hop_driver_and_default_client_expose_only_supported_objects(model):
                 stall_detection_times=_RawVectorSample(
                     (1,) * 20, native_meta(2), "StallDetectionTimeSample"
                 ),
+                stall_thresholds=_RawVectorSample(
+                    (2,) * 20, native_meta(3), "StallThresholdSample"
+                ),
                 stall_hold_currents=_RawVectorSample(
                     (1,) * 20, native_meta(), "StallHoldCurrentSample"
                 ),
@@ -149,14 +153,14 @@ def test_hop_driver_and_default_client_expose_only_supported_objects(model):
                 GetStallProtection.Response(),
             )
             assert response.success, response.message
-            assert list(response.thresholds) == []
+            assert list(response.thresholds) == [2.0] * 20
             assert (response.header.stamp.sec, response.header.stamp.nanosec) == (
                 1,
                 123,
             )
             assert len(response.detection_times) == 20
             assert len(response.hold_currents) == 20
-            assert factory.runtime.read_count == 2
+            assert factory.runtime.read_count == 3
         else:
             assert "torques_limits" in commands
             assert f"{root}/command/torques_limits" in subscriptions

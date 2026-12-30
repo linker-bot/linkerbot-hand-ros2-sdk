@@ -1,7 +1,7 @@
 # 型号差异
 
 各型号复用相同的 ROS 消息和客户端，端点由设备能力决定。首次使用请进入对应型号的功能文档。
-所有型号使用[配套的 Hand 和 Transport 2.1.0 SDK](quick_start.md#原生-sdk-安装包)。
+所有型号使用[配套的 Hand 和 Transport 2.1.1 SDK](quick_start.md#原生-sdk-安装包)。
 
 | 型号 | 关节数 | 总线 | 功能 |
 | --- | ---: | --- | --- |
@@ -11,8 +11,8 @@
 | [L20Lite](l20lite.md) | 10 | CAN | 角度、速度、加速度、触觉点阵及合力/方向/接近值 |
 | [L20](l20.md) | 16 | CAN、Modbus RTU | 角度、速度、触觉、故障清除 |
 | [L30](l30.md) | 17 | CAN FD | 角度、速度、触觉、使能/失能、标定 |
-| [O30](o30.md) | 20 | HOP CAN / CAN FD | 角度、速度、电流限制、堵转判定时间、descriptor 触觉 |
-| [A30](a30.md) | 21 | HOP CAN / CAN FD | 预览：位置、实时状态、限制参数、堵转设置与 descriptor 触觉 |
+| [O30](o30.md) | 20 | HOP CAN / CAN FD | 角度、速度、电流限制、关节受力停止参数、descriptor 触觉 |
+| [A30](a30.md) | 21 | HOP CAN / CAN FD | 预览：位置、实时状态、限制参数、关节受力停止参数与 descriptor 触觉 |
 
 ## 能力与单位
 

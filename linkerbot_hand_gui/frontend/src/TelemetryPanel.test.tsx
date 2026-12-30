@@ -41,13 +41,13 @@ it('displays decoded simultaneous faults and never labels stale samples as norma
   const device = {
     connection: { faults_hz: 5 }, interfaces: { topics: ['faults'], channels: {} },
     streams: { faults: { stale: true, data: { joints: [
-      { joint_name: 'thumb_roll', codes: ['hand_layer_stall', 'actuator_layer_stall'], descriptions: ['手层堵转', '执行器层堵转'] },
+      { joint_name: 'thumb_roll', codes: ['hand_layer_stall', 'actuator_layer_stall'], descriptions: ['手层受力停止', '执行器层受力停止'] },
       { joint_name: 'index', codes: [], descriptions: [] },
     ] } } },
   } as unknown as Device;
   const html = renderToStaticMarkup(<TelemetryPanel device={device} send={send} notify={vi.fn()} connected />);
-  expect(html).toContain('手层堵转');
-  expect(html).toContain('执行器层堵转');
+  expect(html).toContain('手层受力停止');
+  expect(html).toContain('执行器层受力停止');
   expect(html).toContain('样本已过期');
   expect(html).not.toContain('正常');
   expect(send).not.toHaveBeenCalled();

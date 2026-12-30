@@ -136,13 +136,13 @@ O30 TASHAN_GATHER 提供 fn/ft/fd/px 单值，按实际 descriptor 和 `valid_va
 
 标准 `/diagnostics` 的 `<驱动全名>: faults` 保留故障摘要和过期状态。O30 HOP 0.0.4 还通过 `~/state/faults`（`HandFaultState`）发布全部 20 个关节的故障标识和中文解释，包含正常关节。持续采样需设置 `faults_hz > 0`，详见 [O30 示例](o30.md#查询全手故障清错与清错后发送角度)。
 
-## 堵转状态
+## 关节受力停止参数
 
-`~/state/stall_protection` 使用 `HandStallProtectionState`，分别保存 detection times、
-thresholds 和 hold currents 三个 raw 样本及独立元数据。协议范围不等于已验证安全范围；
+`~/state/stall_protection` 使用 `HandStallProtectionState`，按设备能力保存关节受力停止时间（`detection_times`）、
+关节受力停止阈值（`thresholds`）和关节受力停止电流（`hold_currents`）的原值及单位。协议范围不等于已验证安全范围；
 `safety_range_verified=false` 时不要做极限写入。
 
-L20Lite C5/C6/C7 分别对应阈值、判定时间和维持电流：三个 setter 服务均可用，
+L20Lite C5/C6/C7 分别对应关节受力停止阈值、关节受力停止时间和关节受力停止电流：三个 setter 服务均可用，
 使用同一 FIFO 配置队列。每项只有两组写回显都通过校验才成为有效状态；
 该型号没有主动读取配置的协议契约，不创建 `~/get_stall_protection` 服务。
 `~/state/stall_protection` 保留各字段的有效性和原始回显时间，不发送补充查询。
@@ -155,15 +155,18 @@ L20Lite C5/C6/C7 分别对应阈值、判定时间和维持电流：三个 sette
 | `~/can_configuration` | `ConfigureCAN` | 读取、切换模式/BRS 或显式保存通信配置 |
 | `~/set_accelerations`、`~/set_motion_times` | `SetRawValues` | 异步接纳配置，最终结果看 command status |
 | `~/get_device_info` | `GetDeviceInfo` | 主动刷新身份和全部支持版本字段 |
-| `~/get_stall_protection` | `GetStallProtection` | 在一个总 timeout 内读取支持的堵转配置；O30 不查询阈值 |
+| `~/get_stall_protection` | `GetStallProtection` | 在同一超时期限内读取支持的关节受力停止参数；配套 SDK 的 O30 返回全部三项 |
+| `~/get_stall_detection_times` | `GetRawValues` | 读取关节受力停止时间原值 |
+| `~/get_stall_thresholds` | `GetRawValues` | 读取关节受力停止阈值原值 |
+| `~/get_stall_hold_torques` | `GetRawValues` | L6 RS485：读取关节受力停止电流原值，服务沿用历史名称 |
 | `~/get_configured_speeds` | `GetRawValues` | 配置速度；按设备信息设备或读取写入回包/本地命令缓存 |
 | `~/get_configured_accelerations` | `GetRawValues` | 配置加速度 |
 | `~/get_current_limits` | `GetRawValues` | 电流上限；按设备信息设备或读取写回包/本地命令缓存，L20 不提供 |
 | `~/get_torques_limits` | `GetRawValues` | 支持该能力机型的转矩限制配置 |
 | `~/get_motion_times` | `GetRawValues` | 运动时间配置 |
-| `~/set_stall_detection_times` | `SetRawValues` | 非阻塞提交 raw 配置 |
-| `~/set_stall_thresholds` | `SetRawValues` | 非阻塞提交 raw 配置 |
-| `~/set_stall_hold_currents` | `SetRawValues` | 非阻塞提交 raw 配置 |
+| `~/set_stall_detection_times` | `SetRawValues` | 非阻塞提交关节受力停止时间原值 |
+| `~/set_stall_thresholds` | `SetRawValues` | 非阻塞提交关节受力停止阈值原值 |
+| `~/set_stall_hold_currents` 或 `~/set_stall_hold_torques` | `SetRawValues` | 非阻塞提交关节受力停止电流原值；L6 RS485 使用后者 |
 | `~/get_limit_compensations` | `GetRawValues` | 主动查询限位补偿原值 |
 | `~/set_limit_compensations` | `SetRawValues` | 非阻塞提交 FIFO 配置，明确返回接纳或队列满 |
 | `~/get_position_kp`、`~/get_position_kd`、`~/get_torque_kd` | `GetRawValues` | L6 按需查询增益原值 |
@@ -181,9 +184,8 @@ ros2 service call /linkerbot_hand/clear_faults \
   linkerbot_hand_msgs/srv/SubmitCommand '{}'
 ```
 
-O6 的三项堵转配置顺序由 SDK 内部配置 决定：threshold=`C5`、detection time=`C6`、hold
-current=`C7`。ROS 只收发 raw；当前资料给出的解释分别为 `1000/255 mA/count`、
-`10 ms/count`，以及比例未经验证的维持电流。
+O6 旧版 CAN 协议使用 `C5` 设置关节受力停止阈值、`C6` 设置关节受力停止时间、`C7` 设置关节受力停止电流。
+ROS 只收发原值。当前资料给出的阈值和时间换算比例分别为 `1000/255 mA/count` 和 `10 ms/count`，电流换算比例尚未验证。
 写入成功后如需掉电保留，先等
 对应 command status 到达 `ACKNOWLEDGED`，再调用 `save_parameters` 并等待它的 ACK；该操作
 不会自动重启设备。
@@ -222,12 +224,12 @@ ROS 不做物理单位换算。
 - L20 没有限制回读。L20Lite 速度/电流限制命令收齐两组有效回复才 ACK，
   配置缓存与实时速度/电流独立。
 - O30 支持电流限制（`0x04`）。
-  O30 不注册转矩、转矩限幅、加速度、关节电压、运动时间及堵转阈值的端点；将 `torques_hz` 或 `voltage_hz` 设为正数会被拒绝。
+  O30 不注册转矩、转矩限幅、加速度、关节电压及运动时间的端点；将 `torques_hz` 或 `voltage_hz` 设为正数会被拒绝。
 - L6 `command/torques` 是上文定义的输出/模式命令。
 
-各型号设置与操作见[型号指南](models.md)。L20Lite 堵转有三项 setter 和可靠锁存的
+各型号设置与操作见[型号指南](models.md)。L20Lite 为关节受力停止参数提供三项设置服务和可靠锁存的
 `state/stall_protection` 参数快照，支持晚接入订阅者读取最近有效回显；
-没有 `get_stall_protection`；`hold_current` 为通用的堵转后保持电流字段。
+没有 `get_stall_protection`；`hold_currents` 为关节受力停止电流字段。
 
 | 失败条件 | 结果 |
 | --- | --- |
@@ -274,7 +276,7 @@ ROS 不把 health timer 变成故障轮询器。
 | --- | --- | --- | --- |
 | 命令、状态与触觉 | best effort | volatile | 1 |
 | command status | reliable | volatile | 32 |
-| device info、内部描述、堵转参数快照 | reliable | transient local | 1 |
+| device info、内部描述、关节受力停止参数快照 | reliable | transient local | 1 |
 
 `~/` 相对驱动节点展开，默认 `/linkerbot_hand`；状态订阅须兼容 best-effort。
 SDK 缓存变化唤醒独立发布线程，每个连接代次中的新 sequence 只发布一次。
@@ -308,7 +310,7 @@ SDK 缓存变化唤醒独立发布线程，每个连接代次中的新 sequence 
 
 ## SDK 单位透传
 
-普通数值状态的 `unit` 从 SDK 样本复制；`GetRawValues` 响应也返回 `unit`。堵转快照和 `GetStallProtection` 响应使用 `detection_times_unit`、`thresholds_unit`、`hold_currents_unit` 分别说明各数组单位。
+普通数值状态的 `unit` 从 SDK 样本复制；`GetRawValues` 响应也返回 `unit`。关节受力停止参数快照和 `GetStallProtection` 响应使用 `detection_times_unit`、`thresholds_unit`、`hold_currents_unit` 分别说明各数组单位。
 
 高频 `HandForceField.units[i]` 对应 `sensors[i]`，字段位置紧邻 `rows/cols`。低频 `get_sensor_info` 中每个传感器的 `units[j]` 对应 `fields[j]`。未知项保留空字符串，不压缩数组；ROS 与 Web 不按手型或字段名称猜测单位。
 

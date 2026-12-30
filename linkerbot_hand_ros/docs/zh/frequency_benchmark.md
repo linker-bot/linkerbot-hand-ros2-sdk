@@ -7,7 +7,7 @@
 - 按[快速开始](quick_start.md)或[更新指南](update.md)准备依赖，确认驱动 active、身份已验证、当前代次角度有效。
 - 关闭其他目标发布者和主动查询程序，每只手使用独立通道。
 - 预先验证总线、终端电阻、设备 ID、急停和机械空间。
-- 启动时设置足够的 `command_rate_hz`，该静态参数不会由测试工具自动修改。
+- `command_rate_hz=0` 表示自动选择下发上限：O30 CAN FD 为 2000 Hz，其他为 250 Hz。正值显式指定上限。启动时确认上限不低于候选频率，测频工具不会修改此静态参数。
 
 ```bash
 ros2 launch linkerbot_hand_ros hand.launch.py \
@@ -27,6 +27,8 @@ ros2 run linkerbot_hand_ros frequency_benchmark \
 ```
 
 工具原子设置 `angles_hz`、`angle_feedback`、`publish_rate_hz`、`diagnostic_rate_hz`，清零所有触觉字段频率，再设置 `force_hz`。默认 diagnostics 为 1 Hz；提高 `--diagnostic-hz` 会增加观测成本，比较结果时须记录。
+
+发令线程按单调时钟定时，ROS 回调独立接收角度、触觉、命令状态和诊断。唤醒偏差最多修正 250 微秒且不超过半个周期。错过的发令周期直接跳过，不积压或补发旧目标。窗口结束或连接异常时先停止发令，再接收已发命令的剩余状态；排空期间的反馈不计入测量频率。
 
 不提供 `--angle-values` 时，工具先用 `query_only + 100 Hz` 获取基准姿态，再切换候选配置；预读不计入计时窗口。显式目标或 `--no-configure-driver` 不执行此预读。
 
@@ -78,7 +80,7 @@ ros2 run linkerbot_hand_ros frequency_benchmark \
 
 默认 `minimum_ratio=0.9`。每轮要求各命令阶段及角度有效反馈/缓存/ROS 频率达到目标的 90%；query_only 还须查询完成率达标，command_feedback_only 还须命令反馈率达标，adaptive 可组合两者。触觉的完整读取/缓存/ROS 频率也须分别达标。
 
-同时要求无 FAILED、无缺失或倒序延迟时间戳、连接代次不变、drain 后 `pending_commands=0`，且连续错误、角度/触觉 timeout、transport drop/route miss/bus error 不增加。SUPERSEDED 单独记录，并受实际下发频率门槛约束。
+同时要求无 FAILED、无缺失或倒序延迟时间戳、连接代次不变、drain 后 `pending_commands=0`，且连续错误、角度/触觉 timeout、transport drop/route miss/bus error 不增加。命令覆盖率 `superseded_ratio` 等于本轮被后续目标替换的命令数（`SUPERSEDED`）除以 SDK 接受的命令数（`ACCEPTED`），按命令去重。覆盖率超过 1% 即失败，恰好 1% 仍须满足实际下发频率等其他条件。没有接受记录时显示 `N/A`，接受频率不达标。
 
 候选点连续三轮全通过才算稳定。默认首个失败后停止；`--continue-after-failure` 可继续测试更高点。连接断开或代次变化会中止，重新建立基线后再测试。
 

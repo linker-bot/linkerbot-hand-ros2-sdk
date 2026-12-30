@@ -7,7 +7,9 @@ import math
 import sys
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
+from threading import Event
 
 import rclpy
 from builtin_interfaces.msg import Time
@@ -40,7 +42,7 @@ from linkerbot_hand_ros.examples._command_cli import (
     resolve_driver_name,
     spin_until_ready,
 )
-from linkerbot_hand_ros.qos import STATE_QOS, STATUS_QOS
+from linkerbot_hand_ros.qos import STATE_QOS
 
 DEFAULT_ANGLE_RATES = (50.0, 100.0, 150.0, 200.0)
 
@@ -142,7 +144,11 @@ class FrequencyBenchmarkNode(Node):
         self.driver_name = driver_name.rstrip("/")
         self._layout = None
         self.command_client = HandCommandClient(
-            self, self.driver_name, on_description=self._on_description
+            self,
+            self.driver_name,
+            command_semantics=("angles",),
+            on_description=self._on_description,
+            on_status_batch=self._on_command_status_batch,
         )
         self.parameter_client = self.create_client(
             SetParametersAtomically, f"{self.driver_name}/set_parameters_atomically"
@@ -167,12 +173,6 @@ class FrequencyBenchmarkNode(Node):
                     f"{self.driver_name}/state/angles",
                     self._on_angles,
                     STATE_QOS,
-                ),
-                (
-                    HandCommandStatusBatch,
-                    f"{self.driver_name}/command/status",
-                    self._on_command_status_batch,
-                    STATUS_QOS,
                 ),
                 (
                     DiagnosticArray,
@@ -525,6 +525,43 @@ def _warm_up(
         raise RuntimeError("预热期间未收到完整有效的触觉事务")
 
 
+def _send_window_commands(
+    client: HandCommandClient,
+    parsed: argparse.Namespace,
+    angle_hz: float,
+    baseline: tuple[float, ...],
+    started_at: float,
+    stop: Event,
+) -> tuple[list[float], set[int]]:
+    """Pace publications independently of the ROS callbacks on the caller's thread."""
+    deadline = started_at + parsed.duration
+    period = 1.0 / angle_hz
+    slack = min(period / 2, 0.00025)
+    due = started_at
+    sent_at: list[float] = []
+    sequences: set[int] = set()
+    while due < deadline and not stop.is_set():
+        now = time.monotonic()
+        if now < due:
+            stop.wait(due - now)
+            continue
+        if now >= deadline or not rclpy.ok():
+            break
+        values = _angle_values(baseline, now - started_at, parsed)
+        if stop.is_set() or time.monotonic() >= deadline:
+            break
+        publication = client.set_percent_angles(values)
+        published_at = time.monotonic()
+        sent_at.append(published_at)
+        sequences.add(publication.user_sequence)
+        # Unlike the synchronous Web test, this producer does not wait for an
+        # ACK. Limit correction to avoid back-to-back mailbox submissions.
+        due = max(due + period, now + period - slack)
+        if due <= published_at:
+            due = published_at + period
+    return sent_at, sequences
+
+
 def _run_window(
     node: FrequencyBenchmarkNode,
     parsed: argparse.Namespace,
@@ -553,37 +590,47 @@ def _run_window(
         command_start = len(node.command_events)
         started_at = time.monotonic()
         deadline = started_at + parsed.duration
-        next_command_at = started_at
-        period = 1.0 / angle_hz
-        sent_at: list[float] = []
-        sent_sequences: set[int] = set()
-
-        while rclpy.ok() and time.monotonic() < deadline:
-            now = time.monotonic()
-            timeout_s = min(0.005, max(0.0, next_command_at - now), deadline - now)
-            rclpy.spin_once(node, timeout_sec=timeout_s)
-            for diagnostic in node.diagnostic_observations[diagnostic_start:]:
-                interruption_reason = _connection_failure_reason(
-                    diagnostic, start_generation
-                )
-                if interruption_reason is not None:
-                    break
-            diagnostic_start = len(node.diagnostic_observations)
-            if interruption_reason is not None:
-                break
-            now = time.monotonic()
-            if now < next_command_at or now >= deadline:
-                continue
-            values = _angle_values(baseline, now - started_at, parsed)
-            publication = node.command_client.set_percent_angles(values)
-            sent_at.append(time.monotonic())
-            sent_sequences.add(publication.user_sequence)
-            next_command_at += period
-            if next_command_at <= now:
-                missed = math.floor((now - next_command_at) / period) + 1
-                next_command_at += missed * period
-
-        ended_at = min(time.monotonic(), deadline)
+        stop = Event()
+        # The spin thread alone owns all observation lists. Join the sole
+        # sender before filtering, draining statuses or releasing the client.
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="hand-benchmark"
+        ) as pool:
+            sender = None
+            try:
+                while rclpy.ok():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    if sender is not None and sender.done():
+                        sender.result()  # Propagate errors even at low command rates.
+                    # As before, process an already queued callback before
+                    # admitting the first target of a newly configured window.
+                    timeout = 0.0 if sender is None else min(0.005, remaining)
+                    rclpy.spin_once(node, timeout_sec=timeout)
+                    for diagnostic in node.diagnostic_observations[diagnostic_start:]:
+                        interruption_reason = _connection_failure_reason(
+                            diagnostic, start_generation
+                        )
+                        if interruption_reason is not None:
+                            break
+                    diagnostic_start = len(node.diagnostic_observations)
+                    if interruption_reason is not None:
+                        break
+                    if sender is None:
+                        sender = pool.submit(
+                            _send_window_commands,
+                            node.command_client,
+                            parsed,
+                            angle_hz,
+                            baseline,
+                            started_at,
+                            stop,
+                        )
+            finally:
+                stop.set()
+            ended_at = min(time.monotonic(), deadline)
+            sent_at, sent_sequences = sender.result() if sender else ([], set())
         if ended_at < deadline and interruption_reason is None:
             interruption_reason = "ROS 上下文已停止，测量窗口提前结束"
         if ended_at <= started_at:
@@ -653,6 +700,9 @@ def _log_result(
         if result.command_interval_p95_ms is None
         else f"{result.command_interval_p95_ms:.2f}ms"
     )
+    superseded_ratio = (
+        "N/A" if result.superseded_ratio is None else f"{result.superseded_ratio:.4%}"
+    )
     node.get_logger().info(
         f"[{status}] angle={result.requested_angle_hz:g}Hz "
         f"tactile={result.requested_tactile_hz:g}Hz 第{repetition}轮: "
@@ -672,7 +722,7 @@ def _log_result(
         f"resultant_cache={_format_rate(result.normal_force_resultant_cache_update_hz)}, "
         f"resultant_ros={_format_rate(result.normal_force_resultant_ros_publish_hz)}, "
         f"command_p95={p95}, failed={result.failed_commands}, "
-        f"superseded={result.superseded_commands}"
+        f"superseded={result.superseded_commands}, superseded_ratio={superseded_ratio}"
     )
     node.get_logger().info(
         "  latency_ms[p50/p95/p99]: "

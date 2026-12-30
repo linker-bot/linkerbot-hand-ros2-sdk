@@ -35,7 +35,7 @@ ruff format --check .
 命令发送、完整触觉与 ROS 发布频率的测试方法见[频率测试](linkerbot_hand_ros/docs/zh/frequency_benchmark.md)。
 变更记录通过 Git 历史及对应 PR 查看。
 
-SDK 2.1.0 在 Linux 可额外验证原生 MiniCANFD 的设备占用、关闭重试和多手回滚。
+SDK 2.1.1 在 Linux 可额外验证原生 MiniCANFD 的设备占用、关闭重试和多手回滚。
 复用配套 Transport C++ 源码中的 ABI 测试库，使用绝对路径设置
 `LINKERBOT_MINICANFD_TEST_FIXTURE`（Docker 检查也会读取该变量）：
 
@@ -50,7 +50,7 @@ export LINKERBOT_MINICANFD_TEST_FIXTURE=/tmp/libvendor-fixture.so
 ## Docker 验证 Humble 与 Jazzy
 
 安装 Docker 并确保当前用户能访问 Docker daemon。宿主机无需安装 ROS 或 Python 依赖。
-SDK 2.1.0 使用同次构建的两个完整 wheel（Transport/Hand），每个目录只放所需 Python
+SDK 2.1.1 使用同次构建的两个完整 wheel（Transport/Hand），每个目录只放所需 Python
 版本与架构对应的两个 wheel：
 
 ```bash
@@ -58,7 +58,9 @@ bash tests/docker/run.sh humble --wheels /path/to/cp310-wheels
 bash tests/docker/run.sh jazzy --wheels /path/to/cp312-wheels
 ```
 
-源码联测需同时准备 [CI 依赖清单](.github/ci-dependencies.json) 中的四个配套提交。
+日常 CI 每轮解析 Hand 和 Transport 的 Python、C++ 四个仓库各自的默认分支，两个 ROS 发行版使用同一组提交。
+仅官方仓库内部的 `release/*` PR 优先联测各依赖仓中的同名分支。某仓库没有同名分支时使用它的默认分支，网络错误则直接失败。
+本地源码联测可从该轮的 `sources.log` 取出四个 SHA，检出对应提交。源码模式校验本次构建的版本，`--wheels` 模式仍要求两个 SDK 均为 2.1.1。
 将四个 GitHub 仓库放在同一父目录，按以下方式运行：
 
 ```bash
@@ -71,7 +73,7 @@ bash tests/docker/run.sh jazzy "$deps/linkerbot-transport" "$deps/linkerbot-hand
 其他目录布局可以设置 `LINKERBOT_TRANSPORT_CPP`、`LINKERBOT_HAND_CPP` 绝对路径。
 容器仅构建 Hand 所需的 Transport 原生绑定，自动编译上述 MiniCANFD 测试库。
 这份测试构建不能用于同时运行 Arm 和 Hand。两种运行方式都可追加报告目录参数，
-默认写入 `tests/docker/results/<发行版>`。GitHub Actions 的固定提交和手动覆盖方式见
+默认写入 `tests/docker/results/<发行版>`。GitHub Actions 的依赖选择和手动指定 SHA 的方式见
 [CI 说明](.github/CI.md)。
 
 脚本分别使用官方 `ros:humble-ros-base`（Ubuntu 22.04）和 `ros:jazzy-ros-base`

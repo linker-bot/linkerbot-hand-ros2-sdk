@@ -1,6 +1,6 @@
 # Message fields
 
-Use the [matching SDK package](quick_start.md) for `SampleTimestamp`, raw/meta, clock injection and RS485 discovery. The [CI dependency list](../../.github/ci-dependencies.json) records the exact Transport and Hand revisions used for compatibility tests.
+Use the [matching SDK package](quick_start.md) for `SampleTimestamp`, raw/meta, clock injection and RS485 discovery. Each [CI run](../../.github/CI.md) records the exact Transport and Hand revisions in `sources.log`.
 
 Version 3.0 changes the ROSIDL ABI. Stop old nodes and rebuild messages, driver, Web and downstream consumers together in a fresh workspace. Do not overlay old installed interfaces.
 
@@ -12,7 +12,7 @@ Angles (`HandJointState`) and measured speed, current, torque, temperature and v
 
 Public sample messages do not carry sequence or connection generation. `HandTelemetry` and `SampleMetadata` are removed; rebuild subscribers to torque/voltage with `HandStateTelemetry`. Per-channel counters and connection isolation remain internal. Simulation time zero is valid. `HandStallProtectionState` contains `header`, `detection_times[]`, `thresholds[]`, `hold_currents[]` and one corresponding `*_unit` string per array; its stamp is the oldest acquisition among the included settings, and unsupported thresholds are empty. Management services keep their existing flat arrays and headers.
 
-Collection time is copied from the SDK's sec/nanosec acquisition stamp. On built-in transports the paired Hand 2.1.0 SDK maps C++ reception time onto the ROS clock. Pausing `/clock` holds the acquisition timestamp (including zero); polling and timeouts remain monotonic. Switching `use_sim_time` or rewinding the clock cancels angle echo and suppresses old cached samples until new acquisitions arrive. The driver keeps the last 1,024 clock updates. A delayed sample with no remaining clock evidence is unavailable, never stamped with its publication time.
+Collection time is copied from the SDK's sec/nanosec acquisition stamp. On built-in transports the paired Hand 2.1.1 SDK maps C++ reception time onto the ROS clock. Pausing `/clock` holds the acquisition timestamp (including zero); polling and timeouts remain monotonic. Switching `use_sim_time` or rewinding the clock cancels angle echo and suppresses old cached samples until new acquisitions arrive. The driver keeps the last 1,024 clock updates. A delayed sample with no remaining clock evidence is unavailable, never stamped with its publication time.
 
 Configure Web with the same `use_sim_time` as its drivers; synchronize clocks across hosts. Use the channel's stale_after_s and collection time for freshness, and reset application state when reconnecting. Public stamped messages alone cannot identify every delayed sample from a previous connection.
 

@@ -1,6 +1,6 @@
 # 消息字段
 
-按[快速入门](quick_start.md)安装配套 SDK，确保支持 `SampleTimestamp`、raw/meta、时钟注入及 RS485 发现。[CI 依赖清单](../../../.github/ci-dependencies.json)列出了兼容性测试采用的 Transport 和 Hand 具体提交。
+按[快速入门](quick_start.md)安装配套 SDK，确保支持 `SampleTimestamp`、raw/meta、时钟注入及 RS485 发现。每轮 [CI](../../../.github/CI.md) 都会在 `sources.log` 记录联测采用的 Transport 和 Hand 具体提交。
 
 消息包、驱动、Web 和业务节点必须用同一套 ROSIDL 定义构建。3.0 是破坏性消息升级：停止旧节点，在新工作区一起重建三个包及下游消费者，不能混用旧 install。查询完整定义：
 
@@ -17,7 +17,7 @@ ros2 interface show linkerbot_hand_msgs/msg/HandForceField
 
 公共采样消息不再携带 `sequence`、`connection_generation`，删除 `HandTelemetry` 与 `SampleMetadata`；转矩、电压订阅改用 `HandStateTelemetry`，与消息包一并重建。逐通道计数和连接隔离继续在内部维护，仿真时刻 0 仍是合法时间。`HandStallProtectionState` 包含 `header`、`detection_times[]`、`thresholds[]`、`hold_currents[]` 以及各数组对应的 `*_unit` 字符串；时间戳取所包含参数最早的采集时间，不支持的 thresholds 为空。查询服务保留已有的扁平数组与 header。
 
-采集时间直接复制 SDK 的 sec/nanosec。使用内置传输时，配套的 Hand 2.1.0 SDK 会把 C++ 收帧时刻映射到 ROS 时钟。暂停 `/clock` 时采集时间保持不动（包括零时刻），轮询和超时仍按单调时钟运行。切换 `use_sim_time` 或时间回拨时取消角度回写，等待新样本后再发布。驱动保留最近 1,024 次时钟更新；无法确定采集时间的延迟样本标为不可用，不会改用发布时间。
+采集时间直接复制 SDK 的 sec/nanosec。使用内置传输时，配套的 Hand 2.1.1 SDK 会把 C++ 收帧时刻映射到 ROS 时钟。暂停 `/clock` 时采集时间保持不动（包括零时刻），轮询和超时仍按单调时钟运行。切换 `use_sim_time` 或时间回拨时取消角度回写，等待新样本后再发布。驱动保留最近 1,024 次时钟更新；无法确定采集时间的延迟样本标为不可用，不会改用发布时间。
 
 Web 必须使用与驱动一致的 `use_sim_time`，跨主机需同步时钟。消费者根据采集时间及通道能力中的 stale_after_s 判定新鲜度，重连后清理旧缓存。
 
@@ -63,7 +63,7 @@ O30 HOP 0.0.4 的 `~/state/faults` 使用 `HandFaultState`：`header.stamp` 保�
 
 ## SDK 单位透传
 
-普通数值状态的 `unit` 从 SDK 样本复制；`GetRawValues` 响应也返回 `unit`。堵转快照和 `GetStallProtection` 响应使用 `detection_times_unit`、`thresholds_unit`、`hold_currents_unit` 分别说明各数组单位。
+普通数值状态的 `unit` 从 SDK 样本复制；`GetRawValues` 响应也返回 `unit`。关节受力停止参数快照和 `GetStallProtection` 响应使用 `detection_times_unit`、`thresholds_unit`、`hold_currents_unit` 分别说明各数组单位。
 
 高频 `HandForceField.units[i]` 对应 `sensors[i]`，字段位置紧邻 `rows/cols`。低频 `get_sensor_info` 中每个传感器的 `units[j]` 对应 `fields[j]`。未知项保留空字符串，不压缩数组；ROS 与 Web 不按手型或字段名称猜测单位。
 
