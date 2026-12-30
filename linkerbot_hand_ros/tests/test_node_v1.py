@@ -400,6 +400,77 @@ def test_cached_state_publishes_new_sequence_once_without_active_read(node_rig):
     assert runtime.read_count == reads_before
 
 
+@pytest.mark.parametrize("phase", ["already_stopped", "during_publish", "active"])
+@pytest.mark.parametrize("channel", ["state", "status", "description", "diagnostics"])
+def test_publication_racing_context_shutdown_is_not_an_active_failure(
+    manual_status_node_rig, monkeypatch, channel, phase
+):
+    node, _ = manual_status_node_rig
+    interfaces = node._interfaces
+    interfaces._state_worker.stop(1.0)
+    commands = interfaces.commands
+    if channel == "status":
+        commands._handle_angles(
+            HandJointCommand(
+                client_id=1,
+                user_sequence=1,
+                representation=HandJointCommand.REPRESENTATION_PERCENT,
+                values=[50.0] * 6,
+            )
+        )
+    owner, method, publish = {
+        "state": (
+            interfaces.snapshot,
+            "publish_snapshot",
+            interfaces.publish_cached_state,
+        ),
+        "status": (
+            commands._status_publisher,
+            "publish",
+            interfaces.publish_command_status,
+        ),
+        "description": (
+            interfaces.snapshot,
+            "publish_description_if_changed",
+            interfaces.publish_runtime_description,
+        ),
+        "diagnostics": (
+            interfaces.diagnostic_publisher,
+            "publish",
+            interfaces.publish_diagnostics,
+        ),
+    }[channel]
+
+    valid = phase != "already_stopped"
+    attempts, errors = [], []
+    before = interfaces._metrics.snapshot().state_errors
+
+    def fail(*args, **kwargs):
+        nonlocal valid
+        attempts.append(True)
+        if phase == "during_publish":
+            valid = False
+        raise RuntimeError("publisher failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(node.context, "ok", lambda: valid)
+        patch.setattr(owner, method, fail)
+        patch.setattr(
+            node,
+            "get_logger",
+            lambda: SimpleNamespace(error=lambda message, **kw: errors.append(message)),
+        )
+        publish()
+
+    assert len(attempts) == int(phase != "already_stopped")
+    assert len(errors) == int(phase == "active")
+    if errors:
+        assert "publisher failed" in errors[0]
+    assert interfaces._metrics.snapshot().state_errors - before == int(
+        channel == "state" and phase == "active"
+    )
+
+
 def test_query_only_cache_worker_does_not_wake_for_command_feedback(node_rig):
     node, builder = node_rig
     result = node.set_parameters_atomically(

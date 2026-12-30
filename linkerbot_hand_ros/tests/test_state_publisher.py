@@ -54,7 +54,7 @@ def test_state_path_drops_a_snapshot_when_its_profile_crosses_a_connection(
     owner._configuration = SimpleNamespace(
         polling_plan=SimpleNamespace(angle_feedback=AngleFeedbackPolicy.ADAPTIVE)
     )
-    owner._node = SimpleNamespace()
+    owner._node = SimpleNamespace(context=SimpleNamespace(ok=lambda: True))
     owner._metrics = SimpleNamespace(record_state_success=lambda: None)
     try:
         publish(publisher, old, capabilities=old_caps)

@@ -253,7 +253,7 @@ class CommandInterface:
                         if self._tracked.get(item[0]) is item[1]
                         and item[1].published_transition_count < item[3]
                     )
-                if not active:
+                if not active or not self._node.context.ok():
                     return 0
                 self._status_publisher.publish(
                     HandCommandStatusBatch(statuses=[item[2] for item in active])
@@ -265,7 +265,8 @@ class CommandInterface:
                             if done:
                                 self._tracked.pop(command_id)
         except Exception as error:
-            self._report_status_error(error)
+            if self._node.context.ok():
+                self._report_status_error(error)
             return 0
 
         return len(active)
