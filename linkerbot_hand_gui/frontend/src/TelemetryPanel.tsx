@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ageText, finite, format, jointLabel, regionPeak, tactileRegions } from './data';
+import { ageText, finite, format, jointLabel, regionPeak, stallLabels, tactileRegions } from './data';
 import { faultSummary } from './faultSummary';
 import type { Device, Send } from './types';
 
@@ -14,7 +14,7 @@ const telemetry: Row[] = [
   { key: 'temperatures', label: '温度', rate: 'temperature_hz' },
   { key: 'voltages', label: '电压', rate: 'voltage_hz' },
   { key: 'joint_states', label: '关节位置' },
-  { key: 'stall_protection', label: '堵转保护' },
+  { key: 'stall_protection', label: '关节受力停止' },
 ];
 
 export function telemetryRows(device: Device) {
@@ -85,7 +85,7 @@ function SampleView({ device, row, connected }: { device: Device; row: Row; conn
         {key === 'stall_protection' && (['detection_times','thresholds','hold_currents'] as const).map((field, idx) => {
           const values = data[field];
           return values?.length ? <details key={field} open={idx === 0}>
-            <summary>{['堵转判定时间','堵转阈值','堵转维持电流'][idx]} · {data[`${field}_unit`] || '原值'}</summary>
+            <summary>{stallLabels[`stall_${field}`]} · {data[`${field}_unit`] || '原值'}</summary>
             <dl>{values.map((v,i) => <div key={i}><dt>{channel(i,values.length)}</dt><dd>{format(v)}</dd></div>)}</dl>
           </details> : null;
         })}

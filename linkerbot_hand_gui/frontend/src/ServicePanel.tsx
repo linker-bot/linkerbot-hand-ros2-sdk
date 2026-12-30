@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { fingerNames, finite, jointLabel } from './data';
+import { fingerNames, finite, jointLabel, stallLabels } from './data';
 import type { Device, Range, Send } from './types';
 import './servicePanel.css';
 
@@ -8,13 +8,11 @@ type Reply = Record<string, unknown>;
 type Item = { label: string; semantic: string; read?: string; write?: string; topic?: boolean };
 
 const reports = [
-  ['get_device_info', '设备信息'], ['get_sensor_info', '传感器信息'], ['get_stall_protection', '堵转保护总览'],
+  ['get_device_info', '设备信息'], ['get_sensor_info', '传感器信息'], ['get_stall_protection', '关节受力停止总览'],
 ];
-const stall = {
-  stall_detection_times: '堵转判定时间', stall_thresholds: '堵转阈值', stall_hold_currents: '堵转维持电流',
-};
 const parameters = {
-  ...stall, stall_hold_torques: '堵转维持力矩', current_limits: '电流上限', torques_limits: '力矩上限',
+  ...stallLabels, stall_hold_torques: stallLabels.stall_hold_currents,
+  current_limits: '电流上限', torques_limits: '力矩上限',
   voltage_limits: '电压限制', temperature_limits: '温度限制', angles: '设定角度', speeds: '速度',
   accelerations: '加速度', torques: '力矩', motion_times: '运动时间', limit_compensations: '限位补偿',
   position_kp: '位置比例增益 Kp', position_kd: '位置微分增益 Kd', torque_kd: '力矩微分增益 Kd',
@@ -33,7 +31,7 @@ export function serviceItems({ services, writers }: NonNullable<Device['interfac
     const configured = ['angles', 'speeds', 'accelerations', 'torques'].includes(semantic);
     const getter = 'get_' + (configured ? 'configured_' : '') + semantic;
     const read = services.includes(getter) ? getter
-      : semantic in stall && services.includes('get_stall_protection') ? 'get_stall_protection' : undefined;
+      : semantic in stallLabels && services.includes('get_stall_protection') ? 'get_stall_protection' : undefined;
     const topic = ['speeds', 'current_limits', 'torques_limits', 'torques'].includes(semantic);
     const write = topic ? writers[semantic]?.length && semantic
       : semantic !== 'angles' && services.includes('set_' + semantic) && 'set_' + semantic;
@@ -127,11 +125,11 @@ export function channelMismatch(device: Device, item: Item, sampleCount?: number
 }
 
 function StallOverview({ response, device }: { response: Reply; device: Device }) {
-  const columns = Object.entries(stall).map(([semantic, label]) => {
+  const columns = Object.entries(stallLabels).map(([semantic, label]) => {
     const key = semantic.slice(6);
     return { semantic, label, data: array(response[key]), unit: unit(response[key + '_unit']) };
   }).filter(column => column.data.length);
-  if (!columns.length) return <p>未返回堵转保护参数</p>;
+  if (!columns.length) return <p>未返回关节受力停止参数</p>;
   return <div className="service-scroll"><table><thead><tr>{columns.map(c =>
     <th key={c.semantic}>{c.label} · {c.unit}</th>)}</tr></thead>
     <tbody>{Array.from({length: Math.max(...columns.map(c => c.data.length))}, (_, i) =>

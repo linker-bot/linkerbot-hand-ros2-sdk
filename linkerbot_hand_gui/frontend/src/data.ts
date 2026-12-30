@@ -1,6 +1,11 @@
 import type { AngleData, Device, DeviceInfo, ForceSensor, Joint, Model, Region } from './types';
 
 export const fingerNames: Record<string, string> = { thumb: '拇指', index: '食指', middle: '中指', ring: '无名指', pinky: '小指', palm: '手掌' };
+export const stallLabels = {
+  stall_detection_times: '关节受力停止时间',
+  stall_thresholds: '关节受力停止阈值',
+  stall_hold_currents: '关节受力停止电流',
+};
 const jointLabels: Record<string, string> = {
   thumb_flex: '拇指弯曲', thumb_abd: '拇指侧摆', thumb_roll: '拇指翻转', thumb_rotation: '拇指旋转',
   thumb_root: '拇指根部', thumb_tip: '拇指末节', wrist: '手腕', index: '食指弯曲',

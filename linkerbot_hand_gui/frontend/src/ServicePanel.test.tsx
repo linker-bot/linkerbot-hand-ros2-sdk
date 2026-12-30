@@ -5,6 +5,30 @@ import type { Device, Range } from './types';
 
 const byte: Range = { minimum: 0, maximum: 255, integer_only: true, has_step: false, step: 0 };
 
+it('exposes the O30 threshold read and twenty-joint editor only when services exist', () => {
+  const names = Array.from({ length: 20 }, (_, i) => 'joint_' + (i + 1));
+  const interfaces = {
+    services: ['get_stall_thresholds', 'set_stall_thresholds'], topics: [],
+    writers: { stall_thresholds: names.map(() => byte) },
+    channels: { stall_thresholds: names },
+  };
+  const device = {
+    id: '/o30', connection: {}, interfaces,
+    description: { verified: true, model: 'O30', joints: names.map(name => ({ name })) },
+  } as unknown as Device;
+  const [item] = serviceItems(interfaces);
+  expect(item).toMatchObject({ semantic: 'stall_thresholds', read: 'get_stall_thresholds', write: 'set_stall_thresholds' });
+  expect(channelMismatch(device, item, 20)).toBe(false);
+  expect(channelMismatch(device, item, 19)).toBe(true);
+  const send = vi.fn();
+  const html = renderToStaticMarkup(<ServicePanel device={device} connected send={send} notify={vi.fn()}/>);
+  expect(html.match(/aria-label="关节受力停止阈值 /g)).toHaveLength(20);
+  expect(html.match(/min="0" max="255"/g)).toHaveLength(20);
+  expect(send).not.toHaveBeenCalled();
+  expect(serviceItems({ ...interfaces, services: ['get_stall_protection'] })
+    .some(entry => entry.semantic === 'stall_thresholds')).toBe(false);
+});
+
 it('never pairs a reordered or incomplete set of query values with the joint writer', () => {
   const names = ['thumb_roll', 'index_root'];
   const interfaces = {
