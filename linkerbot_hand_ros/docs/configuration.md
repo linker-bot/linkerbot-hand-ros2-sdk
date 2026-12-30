@@ -70,7 +70,14 @@ The device's BRS register is separate from the host's outgoing `hop_brs` flag.
 Changing the register alone does not change host transmission. Classic CAN
 always requires BRS off.
 
-Manual echo tests still use `angle_echo_test`. The Web console pairs an explicit
+The `angle_echo_test` worker captures one valid measured pose per explicit start.
+It waits for each acknowledgement or, on devices without a dedicated ACK,
+new command feedback. At 50 ms intervals it checks the latest measured pose.
+Deviation over 7/255 of an axis range stops the test (7 raw counts on O30).
+Connection errors and existing fresh fault telemetry are checked at startup
+and every 500 ms. No fault queries are added when fault polling is off.
+Renewing a lease does not change the target.
+The Web console pairs an explicit
 start with an `angle_echo_renew` session identifier and renews only that active
 session. A late renewal cannot restart a stopped test. Cancellation prevents
 new submissions; already submitted commands may still complete.

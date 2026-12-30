@@ -222,6 +222,9 @@ class DriverInterfaces:
     def _profile_for_generation(
         device: HandDevice, generation: int
     ) -> DeviceCapabilities | None:
+        current = getattr(device, "_profile_for_generation", None)
+        if current is not None:
+            return current(generation)
         capabilities = device._get_profile()
         if device.get_snapshot().connection_generation != generation:
             return None

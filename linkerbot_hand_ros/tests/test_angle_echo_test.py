@@ -102,7 +102,26 @@ def wait_until(predicate):
         time.sleep(0.001)
 
 
-def test_echo_uses_latest_pose_and_preserves_polling():
+def test_cached_pose_is_coherent_without_a_second_health_or_snapshot_read():
+    device = Device()
+    angle = device.get_snapshot().angles
+    angle._source = SimpleNamespace(meta=angle.meta)
+    device.get_cached_angles = lambda: angle
+    device.get_snapshot = device.get_health = lambda: pytest.fail("redundant read")
+    assert AngleEchoTest._pose(device) == (1, angle)
+    with pytest.raises(RuntimeError):
+        AngleEchoTest._pose(device, 1, angle.meta.sequence)
+    with pytest.raises(RuntimeError):
+        AngleEchoTest._pose(device, 2)
+    angle.meta.within_declared_range = False
+    with pytest.raises(RuntimeError):
+        AngleEchoTest._pose(device)
+    device.get_cached_angles = lambda: None
+    with pytest.raises(RuntimeError):
+        AngleEchoTest._pose(device)
+
+
+def test_echo_holds_initial_pose_until_explicit_restart_and_preserves_polling():
     device = Device()
     worker = AngleEchoTest()
     config = configuration()
@@ -112,7 +131,16 @@ def test_echo_uses_latest_pose_and_preserves_polling():
         worker.renew()
     finally:
         worker.stop()
-    assert device.sent[:3] == [(123, 124), (124, 125), (125, 126)]
+    assert len(device.sent) >= 4 and set(device.sent) == {(123, 124)}
+    restart_pose = device.values
+    count = len(device.sent)
+    worker.start(device, config)
+    try:
+        wait_until(lambda: len(device.sent) >= count + 3)
+    finally:
+        worker.stop()
+    assert restart_pose != (123, 124)
+    assert set(device.sent[count:]) == {restart_pose}
     assert not device.plans  # Preserve the existing ADAPTIVE query fallback.
     count = len(device.sent)
     time.sleep(0.01)
@@ -153,7 +181,7 @@ def test_echo_rechecks_admission_when_pose_read_completes(monkeypatch, cause):
         return result
 
     monkeypatch.setattr(worker, "_pose", read)
-    worker._run(device, configuration(), device.generation)
+    worker._run(device, configuration(), *worker._pose(device))
     assert not device.sent
     if cause != "cancel":
         assert worker.status()["angle_echo_test.error"]
@@ -179,7 +207,7 @@ def test_echo_producer_period_follows_angles_hz(monkeypatch, angles_hz):
     )
     worker._deadline = now + worker.LEASE_S
     worker._stop = SimpleNamespace(is_set=lambda: len(device.sent) >= 3, wait=wait)
-    worker._run(device, config, device.generation)
+    worker._run(device, config, *worker._pose(device))
 
     assert len(device.sent) == 3
     assert waits == pytest.approx([1 / angles_hz] * 2)
@@ -282,6 +310,7 @@ def test_pose_validation_time_is_included_in_the_requested_period(monkeypatch):
     config = configuration()
     config.polling_plan = PollingPlan(angles_hz=1000)
     now = 1.0
+    worker.FEEDBACK_INTERVAL_S = 0.0
     original_pose = AngleEchoTest._pose
     waits = []
 
@@ -301,7 +330,7 @@ def test_pose_validation_time_is_included_in_the_requested_period(monkeypatch):
     monkeypatch.setattr(AngleEchoTest, "_pose", staticmethod(pose))
     worker._deadline = now + worker.LEASE_S
     worker._stop = SimpleNamespace(is_set=lambda: len(device.sent) >= 3, wait=wait)
-    worker._run(device, config, device.generation)
+    worker._run(device, config, *worker._pose(device))
 
     assert len(device.sent) == 3
     assert waits == pytest.approx([0.0008, 0.0008])
@@ -338,7 +367,7 @@ def test_late_ack_does_not_cause_catchup_or_concurrent_commands(monkeypatch):
         is_set=lambda: len(device.sent) >= 3,
         wait=lambda _: pytest.fail("late command must not add another period"),
     )
-    worker._run(device, configuration(), device.generation)
+    worker._run(device, configuration(), *worker._pose(device))
     assert send_times == pytest.approx([1.0, 1.003, 1.006])
     assert not worker.status()["angle_echo_test.error"]
 
@@ -353,6 +382,95 @@ class NativeEvidenceDevice(Device):
         snapshot = super().get_snapshot()
         snapshot.angles._source = SimpleNamespace(meta=snapshot.angles.meta)
         return snapshot
+
+
+def test_acknowledged_hold_checks_feedback_periodically_without_retargeting(
+    monkeypatch,
+):
+    device = NativeEvidenceDevice()
+    worker = AngleEchoTest()
+    now = 1.0
+    checks = []
+    target = device.get_snapshot().angles
+
+    def feedback():
+        checks.append(now)
+        return device.get_snapshot().angles
+
+    def submit(sample):
+        assert sample is target
+        return device.set_angles(sample.raw)
+
+    def delay(seconds):
+        nonlocal now
+        now += seconds
+
+    device.get_cached_angles = feedback
+    device._echo_angles = submit
+    worker._deadline = now + worker.LEASE_S
+    worker._stop = SimpleNamespace(is_set=lambda: len(device.sent) >= 120, wait=delay)
+    monkeypatch.setattr(
+        angle_echo_module, "time", SimpleNamespace(monotonic=lambda: now)
+    )
+    worker._run(device, configuration(), device.generation, target)
+    assert worker.status()["angle_echo_test.error"] == ""
+    assert len(device.sent) == 120
+    assert set(device.sent) == {(123, 124)}
+    assert checks == pytest.approx([1.05, 1.10, 1.119], abs=0.0021)
+
+
+def test_hold_stops_before_another_command_when_drift_exceeds_guard():
+    device = Device()
+    profile = device._get_profile()
+    command = profile.command(None)
+    command.range_for = lambda _: SimpleNamespace(minimum=0, maximum=255)
+    profile.command = lambda _: command
+    device._get_profile = lambda: profile
+    worker = AngleEchoTest()
+    worker.FEEDBACK_INTERVAL_S = 0.0
+    worker.start(device, configuration())
+    try:
+        wait_until(lambda: not worker._running)
+        # The fake advances feedback by one count with each ACK.
+        assert device.sent == [(123, 124)] * 8
+        assert "偏离" in worker.status()["angle_echo_test.error"]
+    finally:
+        worker.stop()
+
+
+def test_hold_stops_on_new_cached_fault_without_polling():
+    device = Device()
+    worker = AngleEchoTest()
+    worker.HEALTH_INTERVAL_S = 0.0
+    snapshot = device.get_snapshot
+    health = device.get_health
+
+    def current_health():
+        status = health()
+        age = SimpleNamespace(
+            valid=True, stale=False, connection_generation=1, sequence=1
+        )
+        status.channels += (SimpleNamespace(channel="faults", data_age=age),)
+        return status
+
+    def current_snapshot():
+        state = snapshot()
+        state.fault_statuses = SimpleNamespace(
+            meta=SimpleNamespace(sequence=1),
+            fault_statuses=(("actuator",) if device.sent else (), ()),
+        )
+        return state
+
+    device.get_health = current_health
+    device.get_snapshot = current_snapshot
+    worker.start(device, configuration())
+    try:
+        wait_until(lambda: not worker._running)
+        assert len(device.sent) == 1
+        assert "关节故障" in worker.status()["angle_echo_test.error"]
+        assert not device.plans
+    finally:
+        worker.stop()
 
 
 def test_new_ack_sample_checks_acquisition_evidence_without_full_health(monkeypatch):
@@ -489,30 +607,43 @@ def test_small_wakeup_lateness_does_not_accumulate(monkeypatch):
     )
     worker._deadline = now + worker.LEASE_S
     worker._stop = SimpleNamespace(is_set=lambda: len(device.sent) >= 3, wait=wait)
-    worker._run(device, configuration(), device.generation)
+    worker._run(device, configuration(), *worker._pose(device))
     assert send_times == pytest.approx([1.0, 1.0011, 1.0021])
     assert waits == pytest.approx([0.001, 0.0009])
     assert not worker.status()["angle_echo_test.error"]
 
 
-def test_wakeup_correction_never_banks_a_backlog(monkeypatch):
+@pytest.mark.parametrize(
+    ("hz", "delay", "count", "expected"),
+    [
+        (1000, 0.0009, 4, [0.001, 0.0001, 0.001]),
+        (1000, 0.0023, 5, [0.001, 0.0007]),
+        (1000, 0.0041, 4, [0.001] * 3),
+        (100, 0.007, 4, [0.01] * 3),
+    ],
+)
+def test_echo_recovers_short_delays_and_discards_long_pauses(
+    monkeypatch, hz, delay, count, expected
+):
     device = Device()
     worker = AngleEchoTest()
+    config = configuration()
+    config.polling_plan = PollingPlan(angles_hz=hz)
     now = 1.0
     waits = []
 
     def wait(timeout):
         nonlocal now
         waits.append(timeout)
-        now += timeout + (0.0009 if len(waits) == 1 else 0)
+        now += timeout + (delay if len(waits) == 1 else 0)
 
     monkeypatch.setattr(
         angle_echo_module, "time", SimpleNamespace(monotonic=lambda: now)
     )
     worker._deadline = now + worker.LEASE_S
-    worker._stop = SimpleNamespace(is_set=lambda: len(device.sent) >= 4, wait=wait)
-    worker._run(device, configuration(), device.generation)
-    assert waits == pytest.approx([0.001, 0.00075, 0.001])
+    worker._stop = SimpleNamespace(is_set=lambda: len(device.sent) >= count, wait=wait)
+    worker._run(device, config, *worker._pose(device))
+    assert waits == pytest.approx(expected)
     assert not worker.status()["angle_echo_test.error"]
 
 
@@ -570,6 +701,8 @@ def test_dispatched_without_reply_does_not_complete_or_send_another_target():
         assert worker.status()["angle_echo_test.completed"] == "0"
         device.reply.set()
         wait_until(lambda: len(device.sent) == 2)
+        time.sleep(0.025)
+        assert len(device.sent) == 2
         assert worker.status()["angle_echo_test.completed"] == "1"
     finally:
         worker.stop()
